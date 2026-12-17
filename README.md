@@ -63,6 +63,10 @@ python -m tabforge convert tab.png -o song.musicxml
 
 完整 AI 精修协议说明与提示词模板见 [docs/AI_REFINE.md](docs/AI_REFINE.md)。
 
+## 下载 TabForge Skill
+
+`skills/tabforge-gp` 可作为独立 Skill 使用。前往 [GitHub Releases](https://github.com/Haven-Lv/TabForge/releases/latest) 下载 `tabforge-gp-<版本号>.zip`，解压后即可获得完整 Skill 文件。每次推送 `v` 开头的版本标签（例如 `v1.0.0`）时，GitHub Actions 会自动打包并发布。
+
 ## 接入本地 Ollama 或通用视觉 API（可选）
 
 点击右上角「视觉模型配置」：
