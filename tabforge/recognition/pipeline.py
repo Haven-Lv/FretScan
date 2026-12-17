@@ -1,5 +1,6 @@
 """按上传顺序识别并拼接为一首曲子。"""
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -29,6 +30,20 @@ class RecognitionOutput:
     score: ScoreDocument
     pages: list[PageInput]
     summary: dict
+
+
+def _initial_meter(results):
+    explicit = next((r.time_signature for r in results if r.time_signature), None)
+    if explicit:
+        return explicit
+    votes = Counter(v for r in results for v in getattr(r, "meter_votes", ()))
+    if votes:
+        meter, count = votes.most_common(1)[0]
+        bars = sum(len(r.bars) for r in results)
+        # 零星的特殊分组、弱起或不完整小节不足以改变整曲拍号。
+        if count >= 3 and count * 3 >= bars and count * 3 >= sum(votes.values()) * 2:
+            return meter
+    return (4, 4)
 
 
 def _inherit_meter(bar, meter, rhythm):
@@ -190,7 +205,7 @@ def recognize_documents(
     )
     track.capo = capo or 0
     score.tracks = [track]
-    meter = next((r.time_signature for r in results if r.time_signature), (4, 4))
+    meter = _initial_meter(results)
     system = -1
     for result in results:
         check_cancelled(cancel_event)

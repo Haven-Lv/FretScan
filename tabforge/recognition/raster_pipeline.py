@@ -37,6 +37,7 @@ class _RasterResult(PageRecognitionResult):
     string_count: int = 6
     # 保存测得的时值和横坐标，拼接时若继承了不同拍号，仅重算估计拍。
     rhythm: dict = field(default_factory=dict)
+    meter_votes: list[tuple[int, int]] = field(default_factory=list)
 
 
 @lru_cache(maxsize=1)
@@ -749,27 +750,71 @@ def _events(
 
 def _merge_leading_arpeggio(bar, xs, g):
     # 琶音箭头紧贴音组左侧。以音组的符杆位置读节奏，保留逐弦指法。
-    if len(xs) < 2 or xs[1] - xs[0] > g:
+    if len(xs) < 2 or xs[1] - xs[0] > 1.6 * g:
         return
     arrow, group = bar.beats[:2]
     if (
         arrow.strum != "none"
         and not arrow.notes
         and group.strum == "none"
-        and {n.source_symbol for n in group.notes} == {"number", "pluck_x"}
+        and (
+            arrow.strum.startswith("arpeggio_")
+            or (
+                xs[1] - xs[0] <= g
+                and {n.source_symbol for n in group.notes} == {"number", "pluck_x"}
+            )
+        )
         and len({n.string for n in group.notes}) >= 3
     ):
         group.strum = "arpeggio_" + arrow.strum.removeprefix("arpeggio_")
         del bar.beats[0], xs[0]
 
 
-def _rhythm(bar, xs, end, ink, bottom, g):
+def _beam_groups(beams, xs, g):
+    """按相邻音位之间的连续横线数读连杠，兼容符杆短于一个弦距的谱。"""
+    links = []
+    for left, right in zip(xs, xs[1:]):
+        # 不计入符杆本身；要求横线覆盖两个音位之间的绝大部分。
+        lo, hi = round(left + 0.14 * g), round(right - 0.14 * g)
+        if hi - lo < 0.45 * g:
+            links.append(0)
+            continue
+        runs = _runs(np.count_nonzero(beams[:, lo:hi], axis=1) >= 0.80 * (hi - lo))
+        links.append(min(2, sum(0.10 * g <= b - a <= 0.6 * g for a, b in runs)))
+    return links
+
+
+def _meter_vote(links):
+    # 只从完整的单层连杠分组投票。六个八分音符可能是 3+3 或 2+2+2。
+    if not links or max(links) != 1:
+        return None
+    groups = [1]
+    for link in links:
+        if link:
+            groups[-1] += 1
+        else:
+            groups.append(1)
+    if len(set(groups)) != 1 or not 2 <= len(groups) <= 4:
+        return None
+    if groups[0] == 3:
+        return (3 * len(groups), 8)
+    if groups[0] == 2:
+        return (len(groups), 4)
+    if groups == [4, 4]:
+        return (4, 4)
+    return None
+
+
+def _rhythm(bar, xs, end, ink, bottom, g, votes=None):
     a = round(bottom + 0.25 * g)
     band = ink[a : round(bottom + 2.8 * g)]
     if not band.size:
         band = np.zeros_like(ink[:1])
     stems = _open(band, h=0.85 * g)
     beams = _open(band, w=0.8 * g)
+    # 限制在符杆区，避免下方歌词的横画被当作短符杠。
+    links = _beam_groups(beams[: round(1.38 * g)], xs, g)
+    depths = [max(a, b) for a, b in zip([0] + links, links + [0])]
     dots = [
         (x + w / 2, y + h / 2)
         for x, y, w, h, area in _components(band)
@@ -779,6 +824,12 @@ def _rhythm(bar, xs, end, ink, bottom, g):
     ]
     known = {}
     for i, x in enumerate(xs):
+        if depths[i]:
+            dotted = any(
+                0.16 * g < dx - x < 0.75 * g and 0.18 * g < dy < 0.8 * g
+                for dx, dy in dots
+            )
+            known[i] = DurationValue(base=4 << depths[i], dots=int(dotted))
         x0 = max(0, round(x - 0.6 * g))
         region = stems[:, x0 : round(x + 0.6 * g)]
         if not region.any():
@@ -796,7 +847,23 @@ def _rhythm(bar, xs, end, ink, bottom, g):
             0.16 * g < dx - sx < 0.75 * g and dy <= rows[-1] + 0.3 * g
             for dx, dy in dots
         )
-        known[i] = DurationValue(base=4 << min(count, 2), dots=int(dotted))
+        # 单独的八分音符有向右弯出的符尾，没有连接到下一根符杆。
+        if not count and not depths[i] and rows[-1] - rows[0] >= 1.2 * g:
+            wing = band[
+                rows[0] : rows[-1] + 1, sx + round(0.34 * g) : sx + round(0.82 * g)
+            ]
+            if np.count_nonzero(wing.any(axis=1)) >= 0.45 * g:
+                count = 1
+        known[i] = DurationValue(
+            base=4 << max(depths[i], min(count, 2)), dots=int(dotted)
+        )
+    vote = _meter_vote(links)
+    if (
+        vote
+        and votes is not None
+        and all(d.base == 8 and not d.dots for d in known.values())
+    ):
+        votes.append(vote)
     _fit_duration(bar, xs, end, known)
     return (xs, end, known)
 
@@ -1085,7 +1152,9 @@ def recognize_raster_page(
             for cx, c in lyrics:
                 if lyric_start <= cx < end:
                     nearest(cx).lyric += c
-            result.rhythm[bar.index] = _rhythm(bar, xs, end, ink, bottom, g)
+            result.rhythm[bar.index] = _rhythm(
+                bar, xs, end, ink, bottom, g, result.meter_votes
+            )
         if on_progress:
             on_progress(
                 index + 1,
