@@ -1,6 +1,28 @@
-# FretScan 谱译
+<div align="center">
 
-FretScan 是一个运行在本机的吉他谱识谱与多格式导出工具，支持将吉他六线谱图片、截图、扫描件与 PDF 转换为可编辑、可播放的 Guitar Pro（`.gp` / `.gp5`）与 MusicXML（`.musicxml`）曲谱。项目同时提供 **Agent Skill（`fretscan-gp`）** 与 **Python 命令行工具（`fretscan`）**，适合吉他爱好者、扒谱整理者以及希望结合多模态 Agent 批量修谱的开发者使用。
+<img src="assets/logo.png" alt="FretScan 谱译" width="460" />
+
+<p><strong>本地吉他谱离线识别 · Agent 对图精修 · Guitar Pro / MusicXML 多格式导出</strong></p>
+
+<p>
+  <a href="https://github.com/Haven-Lv/FretScan/releases/latest"><img src="https://img.shields.io/github/v/release/Haven-Lv/FretScan?style=flat-square&color=5CB6B8" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-7B8CDE?style=flat-square" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Export-.gp%20%7C%20.gp5%20%7C%20.musicxml-8E84DB?style=flat-square" alt="Export Formats" />
+  <img src="https://img.shields.io/badge/License-MIT-9B7CD6?style=flat-square" alt="MIT License" />
+</p>
+
+<p>
+  <a href="#快速开始作为-agent-skill-使用推荐">快速开始</a> ·
+  <a href="docs/INSTALL.md">安装说明</a> ·
+  <a href="docs/CLI.md">命令行与开发</a> ·
+  <a href="skills/fretscan-gp/docs/AI_REFINE.md">AI 精修协议</a>
+</p>
+
+</div>
+
+---
+
+FretScan 谱译是一个运行在本机的吉他谱识谱与多格式导出工具，支持将吉他六线谱图片、截图、扫描件与 PDF 转换为可编辑、可播放的 Guitar Pro（`.gp` / `.gp5`）与 MusicXML（`.musicxml`）曲谱。项目同时提供 **Agent Skill（`fretscan-gp`）** 与 **Python 命令行工具（`fretscan`）**，适合吉他爱好者、扒谱整理者以及希望结合多模态 Agent 批量修谱的开发者使用。
 
 针对有水印、排版复杂或字体缺字的中文吉他谱，单纯依赖传统 OCR 往往难以直接产出可直接演奏的成品。FretScan 采用 **「本地快速初识 → 精简 JSON 对图精修 → 严格校验并编译回读」** 的闭环：识谱与编译全部在本地完成，不向外部服务上传谱面，也不依赖第三方视觉模型密钥；接入支持看图的 Agent 后，由 Agent 对照原图完成两轮逐小节精修，再由本地引擎严格检查拍数与和弦并编译输出成品。
 
@@ -144,6 +166,7 @@ python -m fretscan convert tab.png -o song.musicxml
 
 ```text
 FretScan/
+├── assets/                       # 品牌视觉资产（logo.png / icon.png / social-preview.png）
 ├── skills/fretscan-gp/           # 可独立分发的 Agent Skill 与核心引擎源码
 │   ├── SKILL.md                  # Agent 识谱、两轮校对与交付操作规程
 │   ├── scripts/score.py          # 共享环境引导、任务管理、校验与导出入口
