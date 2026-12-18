@@ -15,12 +15,7 @@ def package(output: Path, version: str) -> Path:
     if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]*", version):
         raise ValueError("Invalid version tag")
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    # RapidOCR requires opencv-python. Installing both variants overwrites cv2.
-    requirements = "".join(
-        dep.replace("opencv-python-headless", "opencv-python") + "\n"
-        for dep in metadata["project"]["dependencies"]
-        if not dep.startswith(("fastapi", "uvicorn", "python-multipart"))
-    )
+    requirements = "\n".join(metadata["project"]["dependencies"]) + "\n"
     engine = (
         subprocess.check_output(
             ["git", "ls-files", "-z", "--", "tabforge/*.py"], cwd=ROOT
@@ -29,7 +24,6 @@ def package(output: Path, version: str) -> Path:
         .strip("\0")
         .split("\0")
     )
-    engine = [name for name in engine if not name.startswith("tabforge/api/")]
     if not {
         "tabforge/__main__.py",
         "tabforge/recognition/pipeline.py",

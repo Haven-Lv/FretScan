@@ -1,47 +1,38 @@
 # TabForge 谱译 · 本地开源吉他谱识谱与导出工具
 
-TabForge 在本地将吉他谱图片和 PDF 转成可编辑的曲谱。推荐[安装 Agent Skill](#用一个-zip-安装-agent-skill)，让 Agent 对照原图精修，再用 Guitar Pro 打开成品。也可以单独使用命令行，或在完整项目中启动本地网页试听和编辑。
+TabForge 在本地将吉他谱图片和 PDF 转成可编辑的曲谱。推荐[安装 Agent Skill](#用一个-zip-安装-agent-skill)，让 Agent 对照原图精修，再用 Guitar Pro 打开成品。也可以单独使用命令行批量转换。需要试听或手动调整时，直接在 Guitar Pro 中编辑导出的 `.gp`。
 
 ## 主要特性
 
 - **一首歌支持多图拼接与 PDF 分流**
   - 矢量 PDF（由 Guitar Pro、MuseScore、TuxGuitar 等导出）直接读取内部矢量线条与文字坐标，精度高、速度快。
   - 纯图片、长图（如公众号/吉他社保存的长图）与扫描 PDF 走本地 CPU 几何分析 + 离线 OCR（`RapidOCR`），自动去倾斜与光照校正。
-  - 多张图片支持在识别前调整页序，自动拼成同一条音轨并跨页延续拍号与和弦。
+  - 多张图片按输入顺序识别，自动拼成同一条音轨并跨页延续拍号与和弦。
 - **一期同时支持两类吉他谱**
   - **纯数字六线谱 / 指弹谱**：识别品位 `0–24`、节奏符杆/连杠/附点、击勾弦/滑音/推弦/揉弦/闷音等常用技巧。
-  - **国内流行弹唱六线谱**：识别上方和弦名与和弦指法图、六线谱上的 `×` 拨弦记号与扫弦箭头、变调夹（Capo）以及下方中文歌词，并自动把 `×` 按当前和弦图换算为 Guitar Pro 里能正常发声的实际品位；遇到和弦图禁弹弦被标 `×` 时主动标黄提醒。
+  - **国内流行弹唱六线谱**：识别上方和弦名与和弦指法图、六线谱上的 `×` 拨弦记号与扫弦箭头、变调夹（Capo）以及下方中文歌词，并自动把 `×` 按当前和弦图换算为 Guitar Pro 里能正常发声的实际品位；遇到和弦图禁弹弦被标 `×` 时给出校验提示。
 - **本地识谱与 Agent 精修**
   - 识谱、校验和文件导出在本机完成，TabForge 引擎不会向外部服务发送谱面，也无需配置模型密钥。
   - 使用 Skill 时，由支持看图的 Agent 对照原图完成两轮校对。Agent 如何处理图片和数据取决于所用平台及其设置。
-- **原图对照快修与离线试听**
-  - 内置离线 `alphaTab` 谱面渲染与吉他音色试听，无需安装 Node.js 或连接外网 CDN。
-  - 逐小节展示原图切片与 6 弦矩阵编辑表，拍数异常标红、把握不准的数字标黄，改完实时刷新试听。
 - **三格式导出且中文无乱码**
   - **`.gp`（Guitar Pro 7 / 8）**：原生 UTF-8，完整保留中文歌名、歌手、歌词、变调夹与和弦图（推荐首选）。
   - **`.gp5`（Guitar Pro 5 / TuxGuitar）**：显式按 **GBK** 编码写出并做安全字符转换，修复同类工具丢中文或乱码问题。
   - **`.musicxml`（MusicXML 4.0）**：方便导入 MuseScore、Guitar Pro、Sibelius、Dorico 等打谱软件。
 
-## 完整项目快速开始
+## 命令行快速开始
 
-### Windows 一键启动
-
-确保已安装 Python 3.11 或以上版本，直接双击根目录的 `start.bat` 即可自动创建虚拟环境、安装依赖并在浏览器打开 `http://127.0.0.1:8765`。
-
-### 手动运行（Windows / macOS / Linux）
+安装 Python 3.11 或更高版本，在仓库根目录执行以下命令。仅使用 Agent Skill 时可跳过本节。
 
 ```bash
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS / Linux:
-# source .venv/bin/activate
-
-pip install -r requirements.txt
-python -m tabforge
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux 请改用 source .venv/bin/activate
+python -m pip install -e .
+tabforge --help
 ```
 
-首次启动后，点击左侧「载入中文示例谱」即可体验离线吉他试听、改谱与三格式导出。
+升级到 v0.4.0 时建议新建虚拟环境，以免保留旧版本的多余依赖。
 
 ### 命令行批量转换与 AI 精修闭环
 
@@ -52,7 +43,7 @@ python -m tabforge extract song.pdf -o song.tab.json --pages-dir pages
 # 2. AI 精修完成后校验拍数与和弦
 python -m tabforge build song.tab.json --check
 
-# 3. 一键同时编译输出 .gp / .gp5 / .musicxml（无需再开网页）
+# 3. 一键同时编译输出 .gp / .gp5 / .musicxml
 python -m tabforge build song.tab.json -o song-refined --all
 
 # 也支持单步直接转换（不经精修）
@@ -65,7 +56,7 @@ python -m tabforge convert tab.png -o song.musicxml
 
 ## 用一个 ZIP 安装 Agent Skill
 
-只想让 AI Agent 把吉他谱转成 GP 文件时，下载 [最新 Release](https://github.com/Haven-Lv/TabForge/releases/latest) 中的 **`tabforge-gp-v*.zip`** 即可。包内自带识谱引擎、导出器和校对说明，不包含 Web 前端、服务端或 Web 服务依赖，无需克隆仓库，适用于支持标准 `SKILL.md` 的各类 Agent（如 Claude Code、Codex、Cursor、Antigravity 等）。访问私有 Release 需要仓库读取权限，也可直接使用本地 ZIP。
+只想让 AI Agent 把吉他谱转成 GP 文件时，下载 [最新 Release](https://github.com/Haven-Lv/TabForge/releases/latest) 中的 **`tabforge-gp-v*.zip`** 即可。包内自带识谱引擎、导出器和校对说明，无需克隆仓库，适用于支持标准 `SKILL.md` 的各类 Agent（如 Claude Code、Codex、Cursor、Antigravity 等）。访问私有 Release 需要仓库读取权限，也可直接使用本地 ZIP。
 
 ### 复制给 Agent 的安装指令
 
@@ -83,8 +74,6 @@ python -m tabforge convert tab.png -o song.musicxml
 2. 在新会话中发送一张六线谱图片，告诉 Agent「请用 tabforge-gp 对照原图精修并导出 GP 文件」。Agent 负责两轮看图校对，脚本负责本地识别、校验和导出。
 3. 首次转换会在 Skill 目录自动创建 `.venv` 并联网安装依赖，也可先执行 `python scripts/score.py setup` 初始化环境并自检 OCR 与导出器。安装中断可重试，依赖未变时会复用已有环境；后续本地识谱无需联网（Agent 服务本身仍需网络）。
 
-需要浏览器编辑器、试听或开发环境时，请使用上方的完整项目安装方式。
-
 ### 成品和临时文件
 
 默认只交付第一张原图或 PDF 所在目录下的 `TabForge导出/曲名.gp`。重名时生成 `曲名 (2).gp`，保留已有版本。没有曲名时，单页用文件名，多图用第一张图所在的文件夹名。可以指定其他输出路径，也可按需导出 GP5 或 MusicXML。
@@ -93,11 +82,11 @@ python -m tabforge convert tab.png -o song.musicxml
 
 ### 发布 Skill
 
-推送版本标签（例如 `v0.3.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
+推送版本标签（例如 `v0.4.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
 
 ```bash
-python scripts/package_skill.py v0.3.0
-python scripts/smoke_skill.py dist/tabforge-gp-v0.3.0.zip
+python scripts/package_skill.py v0.4.0
+python scripts/smoke_skill.py dist/tabforge-gp-v0.4.0.zip
 ```
 
 ## 运行测试
@@ -109,4 +98,4 @@ python -m pytest -v
 
 ## 许可证
 
-MIT License（内置第三方组件 `alphaTab`、Bravura 字体与 Sonivox 音源遵循其各自开源协议）。
+MIT License

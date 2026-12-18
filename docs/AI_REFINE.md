@@ -5,7 +5,7 @@
 相比让 AI 直接手改上万行 `.musicxml` 或二进制 `.gp5`，编辑 `tabforge-ai-v1` 精简 JSON 有三个明显优势：
 1. **体积缩小 90%+**：去掉像素坐标与内部 UUID，一拍占一行，整首歌通常只有 10～50 KB。
 2. **改和弦自动联动 `×` 品位**：AI 只需改 `"chord": "Bm7"`，编译时由 TabForge 自动重算整小节所有弹唱 `×` 拨弦和扫弦的真实品位与音高，不会出现“品位与音高打架”。
-3. **免回网页、直接出成品**：精修完成后一行命令同时校验拍数并直接产出可拖进 Guitar Pro 7/8、TuxGuitar、MuseScore 打开的成品文件。
+3. **直接导出成品**：精修完成后一行命令同时校验拍数并直接产出可拖进 Guitar Pro 7/8、TuxGuitar、MuseScore 打开的成品文件。
 
 ---
 
@@ -18,7 +18,6 @@
 .\.venv\Scripts\python.exe -m tabforge extract "曲谱.pdf" -o "曲谱.tab.json" --pages-dir "pages"
 ```
 
-- 也可以在网页界面识别完成后，直接点击右上角 **「导出 AI JSON」** 下载 `.tab.json`。
 - `--pages-dir "pages"` 会把 PDF 每页渲染为 `page_1.png`、`page_2.png`…，方便交给 AI 对照查看。
 
 ### 第 2 步：把原图 + `.tab.json` 交给 AI 精修与二次复查
@@ -48,7 +47,7 @@
 ```
 
 - 生成的 `.gp` 可直接双击或拖入 **Guitar Pro 7/8** 打开与播放；`.gp5` 兼容 **Guitar Pro 5 / TuxGuitar**；`.musicxml` 兼容 **MuseScore** 等软件。
-- 若仍想在浏览器里可视化核对或离线试听，也可以点击网页左侧 **「导入 JSON」**（在当前会话导入且小节数一致时，会自动保留原图对照切片）。
+- 导出后可用 Guitar Pro 打开 .gp 文件，试听并手动调整。
 
 ---
 

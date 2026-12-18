@@ -2,7 +2,6 @@
 
 import argparse
 from pathlib import Path
-from importlib.util import find_spec
 
 
 def _extract(result, args):
@@ -79,12 +78,7 @@ def main():
     parser = argparse.ArgumentParser(
         prog="tabforge", description="TabForge 吉他谱识别与校对"
     )
-    server = None
-    if find_spec("tabforge.api") is not None:
-        from .api import server
-
-        server.configure(parser)
-    commands = parser.add_subparsers(dest="command")
+    commands = parser.add_subparsers(dest="command", required=True)
     convert = commands.add_parser("convert", help="按输入顺序合并转换")
     extract = commands.add_parser("extract", help="提取 AI 精修 JSON")
     for cmd in (convert, extract):
@@ -138,10 +132,6 @@ def main():
             parser.error(f"转换失败，请检查输入文件和输出路径：{exc}")
         print(f"已导出 {result.summary['bar_count']} 小节至 {args.output}")
         return
-
-    if server is None:
-        parser.error("请选择 extract、convert 或 build")
-    server.serve(args)
 
 
 if __name__ == "__main__":

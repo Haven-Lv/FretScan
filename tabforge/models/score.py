@@ -47,7 +47,7 @@ class NoteTechnique(BaseModel):
 
 
 class TabNote(BaseModel):
-    # 暂存识别越界值，供逐小节校验和前端纠错。
+    # 暂存识别越界值，供逐小节校验和人工纠错。
     string: int
     fret: int
     source_symbol: Literal["number", "pluck_x", "strum", "dead_x", "manual"] = "number"

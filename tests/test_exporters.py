@@ -1,12 +1,9 @@
-"""三格式导出测试（.gp / .gp5 / .musicxml），含 PyGuitarPro GBK 与 alphaTab 回读验证。"""
+"""三格式导出测试（.gp / .gp5 / .musicxml），含 PyGuitarPro GBK 与 XML 回读验证。"""
 
 from __future__ import annotations
 
 import io
-import json
-import shutil
-import subprocess
-from pathlib import Path
+import zipfile
 from xml.etree import ElementTree as ET
 
 import guitarpro as gp
@@ -24,9 +21,6 @@ from tabforge.models.score import (
     TabNote,
     Track,
 )
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ALPHATAB_JS = PROJECT_ROOT / "tabforge" / "static" / "vendor" / "alphatab" / "alphaTab.min.js"
 
 
 def _build_chinese_pop_and_technique_score() -> ScoreDocument:
@@ -70,22 +64,30 @@ def _build_chinese_pop_and_technique_score() -> ScoreDocument:
                             Beat(
                                 chord="C",
                                 duration=DurationValue(base=8),
-                                notes=[TabNote(string=5, fret=0, source_symbol="pluck_x")],
+                                notes=[
+                                    TabNote(string=5, fret=0, source_symbol="pluck_x")
+                                ],
                                 lyric="故",
                             ),
                             Beat(
                                 duration=DurationValue(base=8),
-                                notes=[TabNote(string=3, fret=0, source_symbol="pluck_x")],
+                                notes=[
+                                    TabNote(string=3, fret=0, source_symbol="pluck_x")
+                                ],
                                 lyric="事",
                             ),
                             Beat(
                                 duration=DurationValue(base=8),
-                                notes=[TabNote(string=2, fret=0, source_symbol="pluck_x")],
+                                notes=[
+                                    TabNote(string=2, fret=0, source_symbol="pluck_x")
+                                ],
                                 lyric="的",
                             ),
                             Beat(
                                 duration=DurationValue(base=8),
-                                notes=[TabNote(string=1, fret=0, source_symbol="pluck_x")],
+                                notes=[
+                                    TabNote(string=1, fret=0, source_symbol="pluck_x")
+                                ],
                                 lyric="小",
                             ),
                             Beat(
@@ -162,69 +164,28 @@ def _build_chinese_pop_and_technique_score() -> ScoreDocument:
     )
 
 
-def _parse_with_alphatab(raw_bytes: bytes) -> dict:
-    assert shutil.which("node"), "需要本机 Node.js 用于 alphaTab 校验"
-    assert ALPHATAB_JS.exists(), f"未找到离线 alphaTab: {ALPHATAB_JS}"
-    script = f"""
-const fs = require("fs");
-const at = require({json.dumps(str(ALPHATAB_JS))});
-const buf = new Uint8Array(fs.readFileSync(0));
-const score = at.importer.ScoreLoader.loadScoreFromBytes(buf, new at.Settings());
-const track = score.tracks[0];
-const staff = track.staves[0];
-const bar0 = staff.bars[0];
-const bar1 = staff.bars[1];
-const out = {{
-  title: score.title,
-  artist: score.artist,
-  tempo: score.tempo,
-  capo: staff.capo,
-  tuning: staff.tuning,
-  barCount: score.masterBars.length,
-  bar0Beats: bar0.voices[0].beats.map(b => ({{
-    chord: b.chord ? b.chord.name : null,
-    lyrics: b.lyrics,
-    notes: b.notes.map(n => [n.string, n.fret, n.realValue]),
-  }})),
-  bar1Beats: bar1.voices[0].beats.map(b => ({{
-    isRest: b.isRest,
-    notes: b.notes.map(n => [n.string, n.fret, n.isDead]),
-  }})),
-}};
-console.log(JSON.stringify(out));
-"""
-    proc = subprocess.run(
-        ["node", "-e", script],
-        input=raw_bytes,
-        capture_output=True,
-        check=True,
-    )
-    return json.loads(proc.stdout.decode("utf-8"))
+def test_export_gp7_structure():
+    data = export_gp7_bytes(_build_chinese_pop_and_technique_score())
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.testzip() is None
+        root = ET.fromstring(archive.read("Content/score.gpif"))
+    assert root.findtext("Score/Title") == "晴天·测试版"
+    assert root.findtext("Score/Artist") == "周杰伦"
+    assert root.findtext("MasterTrack/Automations/Automation/Value").split()[0] == "76"
+    assert root.findtext(".//Staff/Properties/Property[@name='CapoFret']/Fret") == "2"
+    assert len(root.findall("MasterBars/MasterBar")) == 2
+    beat = root.find("Beats/Beat")
+    assert beat.findtext("Chord") == "C"
+    assert beat.findtext("Lyrics/Line") == "故"
+    note_id = beat.findtext("Notes").split()[0]
+    note = root.find(f"Notes/Note[@id='{note_id}']")
+    assert note.findtext("Properties/Property[@name='Fret']/Fret") == "3"
+    assert note.findtext("Properties/Property[@name='Midi']/Number") == "50"
+    assert root.find("Notes/Note/Properties/Property[@name='Muted']/Enable") is not None
+    assert root.find("Beats")[-1].find("Notes") is None
 
 
-def test_export_gp7_roundtrip_with_alphatab():
-    score = _build_chinese_pop_and_technique_score()
-    gp_bytes = export_gp7_bytes(score)
-    assert len(gp_bytes) > 500
-
-    parsed = _parse_with_alphatab(gp_bytes)
-    assert parsed["title"] == "晴天·测试版"
-    assert parsed["artist"] == "周杰伦"
-    assert parsed["tempo"] == 76
-    assert parsed["capo"] == 2
-    assert parsed["barCount"] == 2
-    # 第一拍 C 和弦 5 弦 × 解析为 3 品，MIDI = 45(A2) + 2(capo) + 3(fret) = 50
-    first_beat = parsed["bar0Beats"][0]
-    assert first_beat["chord"] == "C"
-    assert first_beat["lyrics"] == ["故"]
-    assert first_beat["notes"][0][1] == 3
-    assert first_beat["notes"][0][2] == 50
-    # 第2小节含闷音和休止
-    assert parsed["bar1Beats"][3]["notes"][0][2] is True
-    assert parsed["bar1Beats"][4]["isRest"] is True
-
-
-def test_export_gp5_gbk_roundtrip_pyguitarpro_and_alphatab():
+def test_export_gp5_gbk_roundtrip_pyguitarpro():
     score = _build_chinese_pop_and_technique_score()
     gp5_bytes = export_gp5_bytes(score)
     assert len(gp5_bytes) > 300
@@ -240,15 +201,10 @@ def test_export_gp5_gbk_roundtrip_pyguitarpro_and_alphatab():
     assert first_note.string == 5
     assert first_note.value == 3
 
-    # 2. alphaTab 回读验证 GP5 二进制结构合法
-    parsed_at = _parse_with_alphatab(gp5_bytes)
-    assert parsed_at["tempo"] == 76
-    assert parsed_at["capo"] == 2
-    assert parsed_at["barCount"] == 2
-    assert parsed_at["bar0Beats"][0]["notes"][0][1] == 3
+    assert len(parsed_gp.tracks[0].measures) == 2
 
 
-def test_export_musicxml_roundtrip_with_alphatab():
+def test_export_musicxml_structure():
     score = _build_chinese_pop_and_technique_score()
     xml_bytes = export_musicxml_bytes(score)
     root = ET.fromstring(xml_bytes)
@@ -256,12 +212,9 @@ def test_export_musicxml_roundtrip_with_alphatab():
     assert root.findtext("./work/work-title") == "晴天·测试版"
     assert root.findtext(".//capo") == "2"
 
-    parsed = _parse_with_alphatab(xml_bytes)
-    assert parsed["title"] == "晴天·测试版"
-    assert parsed["capo"] == 2
-    assert parsed["barCount"] == 2
-    assert parsed["bar0Beats"][0]["notes"][0][1] == 3
-    assert parsed["bar0Beats"][0]["lyrics"] == ["故"]
+    assert len(root.findall("part/measure")) == 2
+    assert root.findtext(".//technical/fret") == "3"
+    assert root.findtext(".//lyric/text") == "故"
 
 
 def test_gp5_rejects_8_string_gracefully():
@@ -297,7 +250,9 @@ def test_export_gp7_has_real_gp8_instrument_set_tuning_and_chord_display():
     assert track is not None
     assert track.findtext("./InstrumentSet/Type") == "steelGuitar"
     assert (
-        track.findtext("./InstrumentSet/Elements/Element/Articulations/Articulation/Noteheads")
+        track.findtext(
+            "./InstrumentSet/Elements/Element/Articulations/Articulation/Noteheads"
+        )
         == "noteheadBlack noteheadHalf noteheadWhole"
     )
     assert track.findtext("./AudioEngineState") == "MIDI"
@@ -310,9 +265,7 @@ def test_export_gp7_has_real_gp8_instrument_set_tuning_and_chord_display():
         "./Staves/Staff/Properties/Property[@name='DiagramCollection']/Items/Item/Diagram"
     )
     assert diagram is not None
-    assert (
-        diagram.find("./Property[@name='ShowDiagram']").attrib.get("value") == "true"
-    )
+    assert diagram.find("./Property[@name='ShowDiagram']").attrib.get("value") == "true"
     assert diagram.find("./Property[@name='ShowName']").attrib.get("value") == "true"
     assert root.findtext("./Notes/Note/InstrumentArticulation") == "0"
     assert root.findtext("./Beats/Beat/Arpeggio") == "Down"

@@ -3,10 +3,10 @@ import sys
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+
 
 from tabforge.__main__ import main
-from tabforge.api.app import EXPORTERS, create_app
+from tabforge.formats import EXPORTERS
 from tabforge.models.ai_format import (
     ai_dict_to_score,
     load_score_from_json,
@@ -115,36 +115,6 @@ def test_cli(tmp_path, monkeypatch):
     path.write_text('{"bars":[{"beats":[{"chord":"???"}]}]}')
     with pytest.raises(SystemExit, match="1"):
         run("build", path, "--strict", "--check")
-
-
-def test_import_export(tmp_path, monkeypatch):
-    monkeypatch.setenv("TABFORGE_DATA_DIR", str(tmp_path))
-    client = TestClient(create_app())
-    demo = client.post("/api/sessions/demo").json()
-    url = "/api/sessions/" + demo["session_id"]
-    res = client.get(url + "/export/ai-json")
-    assert "filename*=UTF-8''" in res.headers["content-disposition"]
-    data = res.json()
-    data["metadata"]["title"] = "精修"
-    files = {"file": ("a.tab.json", json.dumps(data))}
-    created = client.post("/api/sessions/import-json", files=files).json()
-    assert created["pages"] == created["files"] == []
-    assert created["session_id"] != demo["session_id"]
-    updated = client.post(url + "/import-json", files=files).json()["score"]
-    assert updated["metadata"]["title"] == "精修"
-    original = demo["score"]["tracks"][0]["bars"][0]
-    assert (
-        updated["tracks"][0]["bars"][0]["source_slice"]
-        == original["source_slice"]
-        is not None
-    )
-    assert client.get(url + "/bars/0/slice").status_code == 200
-    assert (
-        client.post(
-            url + "/import-json", files={"file": ("bad.json", b"bad")}
-        ).status_code
-        == 400
-    )
 
 
 def test_row_number(monkeypatch):

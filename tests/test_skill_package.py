@@ -48,11 +48,8 @@ def test_bundle_files(bundled):
         "project"
     ]["dependencies"]
     requirements = (bundled / "requirements.txt").read_text().splitlines()
-    assert requirements == [
-        d.replace("opencv-python-headless", "opencv-python")
-        for d in deps
-        if not d.startswith(("fastapi", "uvicorn", "python-multipart"))
-    ]
+    assert requirements == deps
+    assert requirements == (ROOT / "requirements.txt").read_text().splitlines()
     assert len([d for d in requirements if d.startswith("opencv-")]) == 1
 
 

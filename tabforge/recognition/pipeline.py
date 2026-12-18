@@ -1,4 +1,4 @@
-"""按上传顺序识别并拼接为一首曲子。"""
+"""按输入顺序识别并拼接为一首曲子。"""
 
 import re
 from collections import Counter

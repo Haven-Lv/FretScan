@@ -1,8 +1,7 @@
-"""原图坐标与 CPU 识别图分离，保留上传 PDF 供矢量直读。"""
+"""原图坐标与 CPU 识别图分离，保留原始 PDF 供矢量直读。"""
 
 from dataclasses import dataclass, field
 from io import BytesIO
-from math import ceil, floor
 from pathlib import Path
 import re
 from typing import Literal
@@ -13,7 +12,6 @@ from PIL import Image, ImageOps, ImageSequence
 import pymupdf as fitz
 
 from ..models.chords import normalize_chord_name
-from ..models.score import SourceBox
 
 
 @dataclass(slots=True)
@@ -163,23 +161,6 @@ def load_inputs(
         else:
             raise ValueError(f"不支持的文件格式：{name}")
     return pages
-
-
-def crop_source_box(
-    image_bgr: np.ndarray,
-    box: SourceBox,
-    pad_y_ratio: float = 0.0,
-    pad_x_ratio: float = 0.0,
-) -> np.ndarray:
-    h, w = image_bgr.shape[:2]
-    sx, sy = (w, h) if box.coord_unit == "ratio" else (1, 1)
-    x0 = max(0, floor((box.x - box.w * pad_x_ratio) * sx))
-    y0 = max(0, floor((box.y - box.h * pad_y_ratio) * sy))
-    x1 = min(w, ceil((box.x + box.w * (1 + pad_x_ratio)) * sx))
-    y1 = min(h, ceil((box.y + box.h * (1 + pad_y_ratio)) * sy))
-    if x1 <= x0 or y1 <= y0:
-        raise ValueError("切片为空或超出页面")
-    return image_bgr[y0:y1, x0:x1].copy()
 
 
 def encode_png_bytes(image_bgr: np.ndarray) -> bytes:

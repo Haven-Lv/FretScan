@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import io
-import json
-import subprocess
-from pathlib import Path
+import zipfile
+from xml.etree import ElementTree as ET
 
 import guitarpro as gp
 
@@ -17,19 +16,12 @@ from tests.fixtures_generator import (
     make_vector_staff_plus_tab_pdf,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ALPHATAB_JS = PROJECT_ROOT / "tabforge" / "static" / "vendor" / "alphatab" / "alphaTab.min.js"
 
-
-def _alphatab_bar_count(raw_bytes: bytes) -> int:
-    script = f"""
-const fs = require("fs");
-const at = require({json.dumps(str(ALPHATAB_JS))});
-const score = at.importer.ScoreLoader.loadScoreFromBytes(new Uint8Array(fs.readFileSync(0)), new at.Settings());
-console.log(score.masterBars.length);
-"""
-    proc = subprocess.run(["node", "-e", script], input=raw_bytes, capture_output=True, check=True)
-    return int(proc.stdout.decode().strip())
+def gp_bar_count(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return len(
+            ET.fromstring(z.read("Content/score.gpif")).findall("MasterBars/MasterBar")
+        )
 
 
 def test_vector_pdf_skips_5line_staff_and_reads_tab_and_lyrics():
@@ -49,13 +41,12 @@ def test_vector_pdf_skips_5line_staff_and_reads_tab_and_lyrics():
     assert [b.notes[0].fret for b in bar1.beats] == [3, 0, 1, 0]
     assert "".join(b.lyric for b in bar1.beats) == "的星光啊"
 
-    # 三格式导出全部可被 alphaTab / PyGuitarPro 回读
     gp7 = export_gp7_bytes(out.score)
     gp5 = export_gp5_bytes(out.score)
     mxml = export_musicxml_bytes(out.score)
-    assert _alphatab_bar_count(gp7) == 2
-    assert _alphatab_bar_count(gp5) == 2
-    assert _alphatab_bar_count(mxml) == 2
+    assert gp_bar_count(gp7) == 2
+    assert len(gp.parse(io.BytesIO(gp5), encoding="gbk").measureHeaders) == 2
+    assert len(ET.fromstring(mxml).findall("part/measure")) == 2
 
 
 def test_raster_numeric_tab_and_skewed_photo():
@@ -110,4 +101,4 @@ def test_multipage_image_stitching_into_single_song():
     assert out.score.metadata.tab_style == "mixed"
 
     gp7_bytes = export_gp7_bytes(out.score)
-    assert _alphatab_bar_count(gp7_bytes) == 4
+    assert gp_bar_count(gp7_bytes) == 4
