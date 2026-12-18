@@ -99,10 +99,7 @@ def test_ai_format_page_row_volta_and_directions():
     assert dumped["page"] == 2 and dumped["row"] == 1
     assert dumped["volta"] == [1] and dumped["directions"] == ["Segno", "ToCoda"]
     assert dumped["beats"][0]["n"] == [[1, 0, "st"]]
-    legacy = ai_dict_to_score(
-        {"format": "tabforge-ai-v1", "bars": [{"meter": "4/4", "beats": [{"d": "1", "n": [[1, 0]]}]}]}
-    )
-    assert score_to_ai_dict(legacy)["format"] == "fretscan-ai-v1"
+    assert score_to_ai_dict(score)["format"] == "fretscan-ai-v1"
 
 
 def test_full_score():

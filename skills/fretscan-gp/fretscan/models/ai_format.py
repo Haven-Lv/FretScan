@@ -17,7 +17,6 @@ from .score import (
 )
 
 FORMAT = "fretscan-ai-v1"
-LEGACY_FORMATS = {"tabforge-ai-v1"}
 _FLAGS = {
     "h": "hammer_on",
     "p": "pull_off",
@@ -261,9 +260,7 @@ def _parse_track(data):
 def ai_dict_to_score(data: dict) -> ScoreDocument:
     if not isinstance(data, dict):
         raise ValueError("谱面必须是 JSON 对象")
-    if data.get("format") in {FORMAT, *LEGACY_FORMATS} or (
-        "bars" in data and "tracks" not in data
-    ):
+    if data.get("format") == FORMAT or ("bars" in data and "tracks" not in data):
         try:
             score = ScoreDocument(
                 metadata=data.get("metadata", {}),
