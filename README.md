@@ -165,8 +165,8 @@ python -m pip install -e ".[test]"
 python -m pytest -v
 
 # 打包并执行仓库外解压冒烟测试
-python scripts/package_skill.py v0.5.0
-python scripts/smoke_skill.py dist/tabforge-gp-v0.5.0.zip
+python scripts/package_skill.py v0.6.0
+python scripts/smoke_skill.py dist/tabforge-gp-v0.6.0.zip
 ```
 
 ## 文档与许可
