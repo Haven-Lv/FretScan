@@ -1,6 +1,7 @@
 """Run TabForge locally. Codex reviews the score between extract and export."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import itertools
 import json
@@ -22,85 +23,124 @@ SKILL = Path(__file__).resolve().parents[1]
 
 
 def project(explicit):
-    config = SKILL / "project.local.txt"
-    local = config.read_text(encoding="utf-8-sig").strip() if config.exists() else None
-    for candidate in (
-        explicit,
-        SKILL,
-        os.getenv("TABFORGE_HOME"),
-        local,
-        SKILL.parents[1],
-        Path.cwd(),
-    ):
-        if not candidate:
-            continue
-        root = Path(candidate).expanduser().resolve()
-        if (root / "tabforge" / "__main__.py").is_file():
-            return root
-        if candidate == explicit:
-            break
-    raise SystemExit("找不到 TabForge，请用 --project 指定项目根目录")
+    root = Path(explicit).expanduser().resolve() if explicit else SKILL
+    for candidate in (root, root / "skills/tabforge-gp"):
+        if (candidate / "tabforge/__main__.py").is_file():
+            return candidate
+    raise SystemExit("找不到识谱引擎，请检查 --project 或重新安装完整 Skill")
+
+
+@contextmanager
+def setup_lock():
+    """Use OS locks so a crashed installer cannot leave a stale lock."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    with (HOME / "setup.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            deadline = time.monotonic() + 900
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.25)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def environment(root):
-    """Bootstrap only the bundled engine. Leave external project environments alone."""
-    env_dir = root / ".venv"
-    python = env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if root != SKILL:
-        return str(python) if python.is_file() else sys.executable
-
     requirements = root / "requirements.txt"
-    if not requirements.is_file():
-        raise SystemExit("缺少 requirements.txt，请重新解压完整的 Skill ZIP")
-    stamp = env_dir / ".tabforge-ready"
-    fingerprint = hashlib.sha256(requirements.read_bytes()).hexdigest()
-    if (
-        python.is_file()
-        and (env_dir / "pyvenv.cfg").is_file()
-        and stamp.is_file()
-        and stamp.read_text().strip() == fingerprint
-    ):
-        return str(python)
+    fingerprint = hashlib.sha256(
+        requirements.read_text(encoding="utf8").encode()
+    ).hexdigest()
+    env_dir = HOME / "venv"
+    python = env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    stamp = HOME / "runtime.json"
+    probe = (
+        "import sys; assert sys.version_info >= (3,11) and sys.prefix != sys.base_prefix; "
+        "import cv2, guitarpro, pymupdf, rapidocr_onnxruntime, pydantic, numpy, PIL; "
+        "print(sys.version.split()[0])"
+    )
 
-    # An interrupted install leaves no success marker. Retry without clearing user files.
-    print("正在初始化 TabForge 独立环境，首次安装需要联网…", flush=True)
-    stamp.unlink(missing_ok=True)
-    if not python.is_file() or not (env_dir / "pyvenv.cfg").exists():
-        subprocess.run([sys.executable, "-I", "-m", "venv", str(env_dir)], check=True)
-    env = {**os.environ, "PYTHONUTF8": "1"}
-    for key in ("PYTHONPATH", "PYTHONHOME", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"):
-        env.pop(key, None)
-    subprocess.run(
-        [
-            str(python),
-            "-I",
-            "-m",
-            "pip",
-            "--disable-pip-version-check",
-            "--require-virtualenv",
-            "install",
-            "--prefer-binary",
-            "--no-input",
-            "-r",
-            str(requirements),
-        ],
-        check=True,
-        env=env,
-        cwd=root,
-    )
-    subprocess.run(
-        [
-            str(python),
-            "-I",
-            "-c",
-            "import cv2, guitarpro, pymupdf, rapidocr_onnxruntime, pydantic",
-        ],
-        check=True,
-        env=env,
-        cwd=root,
-    )
-    stamp.write_text(fingerprint, encoding="ascii")
-    return str(python)
+    def health():
+        if not python.is_file() or not (env_dir / "pyvenv.cfg").is_file():
+            return None
+        try:
+            result = subprocess.run(
+                [str(python), "-I", "-c", probe],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    with setup_lock():
+        try:
+            state = json.loads(stamp.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            state = {}
+        version = health()
+        if version and state == {"python": version, "requirements": fingerprint}:
+            return str(python)
+        print("正在初始化 TabForge 用户环境…", flush=True)
+        stamp.unlink(missing_ok=True)
+        env = dict(os.environ, PYTHONUTF8="1")
+        for key in ("PYTHONPATH", "PYTHONHOME", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"):
+            env.pop(key, None)
+        if not version:
+            if env_dir.exists() and any(env_dir.iterdir()):
+                if env_dir.is_symlink() or not (
+                    (env_dir / "pyvenv.cfg").exists()
+                    or (env_dir / ".tabforge-managed").is_file()
+                ):
+                    raise SystemExit(f"请检查非 TabForge 目录 {env_dir}")
+                if (env_dir / ".tabforge-managed").is_file():
+                    with TemporaryDirectory(dir=HOME) as tmp:
+                        env_dir.rename(Path(tmp) / "broken")
+                else:
+                    env_dir.rename(HOME / f"venv-broken-{uuid.uuid4().hex}")
+            env_dir.mkdir(exist_ok=True)
+            (env_dir / ".tabforge-managed").touch()
+            subprocess.run(
+                [sys.executable, "-I", "-m", "venv", str(env_dir)], check=True, env=env
+            )
+        subprocess.run(
+            [
+                str(python),
+                "-I",
+                "-m",
+                "pip",
+                "--disable-pip-version-check",
+                "--require-virtualenv",
+                "install",
+                "--prefer-binary",
+                "--no-input",
+                "-r",
+                str(requirements),
+            ],
+            check=True,
+            env=env,
+            cwd=root,
+        )
+        version = health()
+        if not version:
+            raise SystemExit("共享环境导入检查失败，请检查 Python 版本和依赖后重试")
+        tmp = stamp.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"python": version, "requirements": fingerprint}),
+            encoding="utf8",
+        )
+        tmp.replace(stamp)
+        return str(python)
 
 
 HOME = Path.home() / ".tabforge"
@@ -301,11 +341,11 @@ def main():
     python = environment(root)
     env = {**os.environ, "PYTHONUTF8": "1"}
     env["TABFORGE_DATA_DIR"] = str(HOME)
-    if root == SKILL:
-        env.pop("PYTHONPATH", None)
-        env.pop("PYTHONHOME", None)
-        env.pop("PYTHONSAFEPATH", None)
-        env["PYTHONNOUSERSITE"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONSAFEPATH", None)
+    env["PYTHONNOUSERSITE"] = "1"
 
     def run(*cmd):
         subprocess.run(

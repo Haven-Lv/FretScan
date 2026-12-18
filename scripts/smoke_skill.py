@@ -1,9 +1,11 @@
 """Cold-start and reuse a release ZIP without the source checkout on sys.path."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -17,7 +19,7 @@ def smoke(archive):
                 raise ValueError("ZIP checksum failed")
             bundle.extractall(base)
         skill = base / "tabforge-gp"
-        env = dict(os.environ, PYTHONUTF8="1")
+        env = dict(os.environ, PYTHONUTF8="1", HOME=tmp, USERPROFILE=tmp)
         for key in ("TABFORGE_HOME", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
             env.pop(key, None)
 
@@ -36,10 +38,26 @@ def smoke(archive):
             ),
             encoding="utf-8",
         )
-        run("check", str(draft))
+        other = shutil.copytree(skill, base / "other-agent" / "tabforge-gp")
+
+        def cold_start(folder):
+            return subprocess.run(
+                [sys.executable, str(folder / "scripts/score.py"), "check", str(draft)],
+                cwd=base,
+                env=env,
+                check=True,
+                stdout=subprocess.PIPE,
+            ).stdout
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(cold_start, [skill, other]))
+        if sum("正在初始化".encode() in output for output in results) != 1:
+            raise RuntimeError("Expected exactly one initial installation")
+        if (other / ".venv").exists():
+            raise RuntimeError("Second agent created a private environment")
         python = (
-            skill
-            / ".venv"
+            base
+            / ".tabforge/venv"
             / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         )
         subprocess.run(
@@ -52,7 +70,9 @@ def smoke(archive):
             cwd=skill,
             check=True,
         )
-        marker = skill / ".venv/.tabforge-ready"
+        assert not (skill / ".venv").exists()
+        marker = base / ".tabforge/runtime.json"
+        skill = other
         before = marker.stat().st_mtime_ns
         env["PIP_NO_INDEX"] = "1"
         run("setup")

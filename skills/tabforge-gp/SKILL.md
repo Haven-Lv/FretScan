@@ -9,9 +9,9 @@ description: 用户发来吉他六线谱、弹唱谱、指弹谱的图片、截�
 
 ## 定位和输入
 
-用 Python 3.11+ 执行本 Skill 目录的 `scripts/score.py`。Release ZIP 自带 `tabforge/`、`docs/AI_REFINE.md` 和 `requirements.txt`，无需另下项目。直接运行 extract 即可自动在本 Skill 内创建 .venv 并安装依赖，首次安装需要联网。用户要求安装或诊断时可先运行 `python "脚本目录/score.py" setup`，核对退出状态、引擎路径与 OCR 自检。安装失败时排查 Python、venv、目录写权限和网络后重试，不要向系统 Python 安装依赖。
+用 Python 3.11+ 执行本 Skill 的 `scripts/score.py`。三种安装方式都包含引擎和精修指南。首次运行 extract 会在 ~/.tabforge/venv/ 创建用户级共享环境并联网安装依赖。切换 Agent 或工作目录后继续使用该环境。不要在项目或 Skill 目录另建虚拟环境，也不要向系统 Python 安装依赖。
 
-用户指定了项目时在子命令前加 `--project "项目根目录"`。默认优先使用包内引擎。开发版没有内置引擎时，按 TABFORGE_HOME、project.local.txt、仓库相对路径、当前目录查找已有项目，优先使用其 .venv。
+安装或诊断时运行 python "脚本目录/score.py" setup，确认 OCR 自检通过并报告实际环境路径。失败时排查 Python、venv、目录写权限和网络后重试。默认使用包内引擎，只有用户明确指定项目时才在子命令前加 --project "项目根目录"。
 
 查看所有原图，按用户顺序及连续小节号分曲、排序，检查拼图、重叠和截断。每首单独运行。附件须有可读文件路径才能交给 OCR，先查可用附件和工作区，缺原件时再请用户提供。默认采用脚本的自动路径。禁止在原图目录里另建校对文件夹、JSON、临时脚本或报告。除非用户明确指定外，图片、JSON 和成品均留在本地。
 

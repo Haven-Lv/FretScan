@@ -38,7 +38,16 @@ def test_job_export(score, tmp_path):
 
     def export(*args, success=True):
         result = subprocess.run(
-            [sys.executable, SCRIPT, "export", draft, *args],
+            [
+                sys.executable,
+                "-c",
+                "import sys;sys.path.insert(0,sys.argv.pop(1));import score;"
+                "score.environment=lambda root: sys.executable;score.main()",
+                SCRIPT.parent,
+                "export",
+                draft,
+                *args,
+            ],
             cwd=tmp_path,
             env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path)),
             capture_output=True,

@@ -49,7 +49,10 @@ def test_bundle_files(bundled):
     ]["dependencies"]
     requirements = (bundled / "requirements.txt").read_text().splitlines()
     assert requirements == deps
-    assert requirements == (ROOT / "requirements.txt").read_text().splitlines()
+    assert (
+        requirements
+        == (ROOT / "skills/tabforge-gp/requirements.txt").read_text().splitlines()
+    )
     assert len([d for d in requirements if d.startswith("opencv-")]) == 1
 
 
@@ -59,13 +62,15 @@ def test_bootstrap_retry_and_reuse(bundled, monkeypatch):
     spec.loader.exec_module(mod)
     monkeypatch.setenv("TABFORGE_HOME", str(ROOT))
     assert mod.project(None) == bundled
-    assert mod.project(str(ROOT)) == ROOT
-    env = bundled / ".venv"
-    marker = env / ".tabforge-ready"
-    commands = []
+    assert mod.project(str(ROOT)) == ROOT / "skills/tabforge-gp"
+    mod.HOME = bundled.parent / ".tabforge"
+    env = mod.HOME / "venv"
+    marker = mod.HOME / "runtime.json"
+    installs = []
+    broken = False
 
     def fake(cmd, **kwargs):
-        commands.append(cmd)
+        nonlocal broken
         if "venv" in cmd:
             python = env / (
                 "Scripts/python.exe" if mod.os.name == "nt" else "bin/python"
@@ -73,8 +78,13 @@ def test_bootstrap_retry_and_reuse(bundled, monkeypatch):
             python.parent.mkdir(parents=True)
             python.touch()
             (env / "pyvenv.cfg").touch()
-        elif len(commands) == 2:
-            raise subprocess.CalledProcessError(1, cmd)
+        elif "pip" in cmd:
+            installs.append(cmd)
+            if len(installs) == 1:
+                raise subprocess.CalledProcessError(1, cmd)
+            broken = False
+        else:
+            return subprocess.CompletedProcess(cmd, int(broken), stdout="3.12.0")
 
     monkeypatch.setattr(subprocess, "run", fake)
     with pytest.raises(subprocess.CalledProcessError):
@@ -82,10 +92,13 @@ def test_bootstrap_retry_and_reuse(bundled, monkeypatch):
     assert not marker.exists()
     python = mod.environment(bundled)
     assert marker.exists() and Path(python).is_relative_to(env)
-    assert len(commands) == 4
+    assert not (bundled / ".venv").exists()
     assert mod.environment(bundled) == python
-    assert len(commands) == 4
+    assert len(installs) == 2
     with (bundled / "requirements.txt").open("a") as file:
         file.write("example\n")
     mod.environment(bundled)
-    assert len(commands) == 6
+    assert len(installs) == 3
+    broken = True
+    assert mod.environment(bundled) == python
+    assert len(installs) == 4
