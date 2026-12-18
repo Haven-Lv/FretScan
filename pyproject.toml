@@ -33,3 +33,7 @@ include = ["tabforge*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+cache_dir = ".tabforge_data/cache/pytest"
+
+[tool.ruff]
+cache-dir = ".tabforge_data/cache/ruff"
