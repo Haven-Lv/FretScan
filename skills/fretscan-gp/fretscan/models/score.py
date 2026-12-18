@@ -142,7 +142,7 @@ class ScoreMetadata(BaseModel):
     subtitle: str = ""
     artist: str = ""
     album: str = ""
-    tabber: str = "TabForge"
+    tabber: str = "FretScan"
     tempo: int = 100
     key_signature: str = "C"
     original_key: str = ""

@@ -14,7 +14,7 @@ _lock = Lock()
 
 
 def _path() -> Path:
-    return get_data_dir() / "logs" / "tabforge.log"
+    return get_data_dir() / "logs" / "fretscan.log"
 
 
 def log_event(message: str, level: str = "INFO") -> str:
@@ -40,7 +40,7 @@ def _append(line, level):
         ) as handler:
             handler.handle(
                 logging.LogRecord(
-                    "tabforge",
+                    "fretscan",
                     getattr(logging, level, logging.INFO),
                     "",
                     0,

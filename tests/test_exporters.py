@@ -9,8 +9,8 @@ from xml.etree import ElementTree as ET
 import guitarpro as gp
 import pytest
 
-from tabforge.exporters import export_gp5_bytes, export_gp7_bytes, export_musicxml_bytes
-from tabforge.models.score import (
+from fretscan.exporters import export_gp5_bytes, export_gp7_bytes, export_musicxml_bytes
+from fretscan.models.score import (
     Bar,
     Beat,
     ChordDiagram,
@@ -31,7 +31,7 @@ def _build_chinese_pop_and_technique_score() -> ScoreDocument:
             subtitle="木吉他弹唱与指弹综合测试",
             artist="周杰伦",
             album="叶惠美",
-            tabber="TabForge 测试",
+            tabber="FretScan 测试",
             tempo=76,
             key_signature="G",
             original_key="A",

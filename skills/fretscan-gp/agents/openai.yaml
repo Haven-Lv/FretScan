@@ -1,7 +1,7 @@
 interface:
-  display_name: "TabForge 吉他谱转 GP"
+  display_name: "FretScan 吉他谱转 GP"
   short_description: "自动识别吉他谱图片，对照原图逐小节精修并导出 Guitar Pro 文件"
-  default_prompt: "请用 $tabforge-gp 识别这些吉他谱图片，按原图精修、复核并导出 .gp 文件。"
+  default_prompt: "请用 $fretscan-gp 识别这些吉他谱图片，按原图精修、复核并导出 .gp 文件。"
 
 policy:
   allow_implicit_invocation: true

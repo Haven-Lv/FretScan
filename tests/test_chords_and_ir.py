@@ -2,15 +2,15 @@
 
 from fractions import Fraction
 
-from tabforge.exporters.validator import auto_pad_or_trim_bar_beats, validate_score
-from tabforge.models.chords import (
+from fretscan.exporters.validator import auto_pad_or_trim_bar_beats, validate_score
+from fretscan.models.chords import (
     get_chord_diagram,
     normalize_chord_name,
     resolve_pluck_x,
     resolve_score_pop_chords,
     resolve_strum_notes,
 )
-from tabforge.models.score import (
+from fretscan.models.score import (
     Bar,
     Beat,
     ChordDiagram,
@@ -179,7 +179,7 @@ def test_rational_duration_and_validator():
 
 
 def test_leading_accidental_chords_and_pop_shapes():
-    from tabforge.models.chords import (
+    from fretscan.models.chords import (
         infer_chord_name_from_diagram,
         normalize_chord_name,
     )

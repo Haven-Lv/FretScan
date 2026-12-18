@@ -5,18 +5,18 @@ import numpy as np
 import pytest
 
 
-from tabforge.__main__ import main
-from tabforge.formats import EXPORTERS
-from tabforge.models.ai_format import (
+from fretscan.__main__ import main
+from fretscan.formats import EXPORTERS
+from fretscan.models.ai_format import (
     ai_dict_to_score,
     load_score_from_json,
     score_to_ai_dict,
     score_to_ai_json,
 )
-from tabforge.models.score import BarWarning
-from tabforge.recognition import raster_pipeline as r
-from tabforge.recognition.pdf_vector import parse_metadata_from_lines
-from tabforge.recognition.preprocess import load_inputs
+from fretscan.models.score import BarWarning
+from fretscan.recognition import raster_pipeline as r
+from fretscan.recognition.pdf_vector import parse_metadata_from_lines
+from fretscan.recognition.preprocess import load_inputs
 from tests.fixtures_generator import make_numeric_tab_png
 
 
@@ -99,6 +99,10 @@ def test_ai_format_page_row_volta_and_directions():
     assert dumped["page"] == 2 and dumped["row"] == 1
     assert dumped["volta"] == [1] and dumped["directions"] == ["Segno", "ToCoda"]
     assert dumped["beats"][0]["n"] == [[1, 0, "st"]]
+    legacy = ai_dict_to_score(
+        {"format": "tabforge-ai-v1", "bars": [{"meter": "4/4", "beats": [{"d": "1", "n": [[1, 0]]}]}]}
+    )
+    assert score_to_ai_dict(legacy)["format"] == "fretscan-ai-v1"
 
 
 def test_full_score():
@@ -118,10 +122,10 @@ def test_full_score():
 
 def test_cli(tmp_path, monkeypatch):
     def run(*args):
-        monkeypatch.setattr(sys, "argv", ["tabforge", *map(str, args)])
+        monkeypatch.setattr(sys, "argv", ["fretscan", *map(str, args)])
         main()
 
-    monkeypatch.setenv("TABFORGE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FRETSCAN_DATA_DIR", str(tmp_path / "data"))
     img = tmp_path / "tab.png"
     img.write_bytes(make_numeric_tab_png())
     path = tmp_path / "test.tab.json"
@@ -138,7 +142,7 @@ def test_cli(tmp_path, monkeypatch):
     assert (tmp_path / "page_1.png").read_bytes().startswith(b"\x89PNG")
     assert (tmp_path / "sys/p1_r1.png").read_bytes().startswith(b"\x89PNG")
     extracted = json.loads(path.read_bytes())
-    assert extracted["format"] == "tabforge-ai-v1"
+    assert extracted["format"] == "fretscan-ai-v1"
     assert extracted["bars"][0]["page"] == 1 and extracted["bars"][0]["row"] == 1
     run("build", path, "--check")
     assert not (tmp_path / "test.gp").exists()

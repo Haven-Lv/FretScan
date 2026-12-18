@@ -8,8 +8,8 @@ from xml.etree import ElementTree as ET
 
 import guitarpro as gp
 
-from tabforge.exporters import export_gp5_bytes, export_gp7_bytes, export_musicxml_bytes
-from tabforge.recognition import recognize_documents
+from fretscan.exporters import export_gp5_bytes, export_gp7_bytes, export_musicxml_bytes
+from fretscan.recognition import recognize_documents
 from tests.fixtures_generator import (
     make_chinese_pop_tab_png,
     make_numeric_tab_png,

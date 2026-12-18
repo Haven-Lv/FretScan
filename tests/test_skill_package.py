@@ -16,26 +16,26 @@ def bundled(tmp_path):
     archive = package(tmp_path, "v0.1.0")
     with ZipFile(archive) as z:
         assert z.testzip() is None
-        assert all(name.startswith("tabforge-gp/") for name in z.namelist())
+        assert all(name.startswith("fretscan-gp/") for name in z.namelist())
         z.extractall(tmp_path)
-    return tmp_path / "tabforge-gp"
+    return tmp_path / "fretscan-gp"
 
 
 def test_bundle_files(bundled):
     files = {
         p.relative_to(bundled).as_posix() for p in bundled.rglob("*") if p.is_file()
     }
-    core = {name for name in files if name.startswith("tabforge/")}
+    core = {name for name in files if name.startswith("fretscan/")}
     assert {
-        "tabforge/__main__.py",
-        "tabforge/formats.py",
-        "tabforge/recognition/pipeline.py",
-        "tabforge/exporters/gp7_writer.py",
+        "fretscan/__main__.py",
+        "fretscan/formats.py",
+        "fretscan/recognition/pipeline.py",
+        "fretscan/exporters/gp7_writer.py",
     } <= core
     assert not any(
-        name.startswith(("tabforge/api/", "tabforge/static/")) for name in files
+        name.startswith(("fretscan/api/", "fretscan/static/")) for name in files
     )
-    assert "tabforge/recognition/cancel.py" in files
+    assert "fretscan/recognition/cancel.py" in files
     assert all(name.endswith(".py") for name in core)
     assert files - core == {
         "SKILL.md",
@@ -51,7 +51,7 @@ def test_bundle_files(bundled):
     assert requirements == deps
     assert (
         requirements
-        == (ROOT / "skills/tabforge-gp/requirements.txt").read_text().splitlines()
+        == (ROOT / "skills/fretscan-gp/requirements.txt").read_text().splitlines()
     )
     assert len([d for d in requirements if d.startswith("opencv-")]) == 1
 
@@ -60,10 +60,10 @@ def test_bootstrap_retry_and_reuse(bundled, monkeypatch):
     spec = importlib.util.spec_from_file_location("score", bundled / "scripts/score.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setenv("TABFORGE_HOME", str(ROOT))
+    monkeypatch.setenv("FRETSCAN_HOME", str(ROOT))
     assert mod.project(None) == bundled
-    assert mod.project(str(ROOT)) == ROOT / "skills/tabforge-gp"
-    mod.HOME = bundled.parent / ".tabforge"
+    assert mod.project(str(ROOT)) == ROOT / "skills/fretscan-gp"
+    mod.HOME = bundled.parent / ".fretscan"
     env = mod.HOME / "venv"
     marker = mod.HOME / "runtime.json"
     installs = []

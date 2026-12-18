@@ -3,8 +3,8 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tabforge"
-version = "0.6.0"
+name = "fretscan"
+version = "0.7.0"
 description = "本地开源吉他谱识谱与多格式导出工具（支持数字六线谱、国内弹唱谱、矢量PDF、多图拼接、中文无乱码导出 .gp / .gp5 / .musicxml）"
 readme = "README.md"
 license = { text = "MIT" }
@@ -23,16 +23,16 @@ dependencies = [
 test = ["pytest>=8.2.0"]
 
 [project.scripts]
-tabforge = "tabforge.__main__:main"
+fretscan = "fretscan.__main__:main"
 
 [tool.setuptools.packages.find]
-where = ["skills/tabforge-gp"]
-include = ["tabforge*"]
+where = ["skills/fretscan-gp"]
+include = ["fretscan*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "skills/tabforge-gp"]
-cache_dir = ".tabforge_data/cache/pytest"
+pythonpath = [".", "skills/fretscan-gp"]
+cache_dir = ".fretscan_data/cache/pytest"
 
 [tool.ruff]
-cache-dir = ".tabforge_data/cache/ruff"
+cache-dir = ".fretscan_data/cache/ruff"

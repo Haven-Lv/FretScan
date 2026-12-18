@@ -1,4 +1,4 @@
-"""TabForge 本地识谱。"""
+"""FretScan 本地识谱。"""
 
 from .pdf_vector import PageRecognitionResult, extract_vector_pdf_page
 from .pipeline import RecognitionOutput, recognize_documents

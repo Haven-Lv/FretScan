@@ -7,7 +7,7 @@ import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = "tabforge-gp"
+SKILL = "fretscan-gp"
 
 
 def package(output: Path, version: str) -> Path:
@@ -25,9 +25,9 @@ def package(output: Path, version: str) -> Path:
         "scripts/score.py",
         "requirements.txt",
         "docs/AI_REFINE.md",
-        "tabforge/__main__.py",
-        "tabforge/recognition/pipeline.py",
-        "tabforge/exporters/gp7_writer.py",
+        "fretscan/__main__.py",
+        "fretscan/recognition/pipeline.py",
+        "fretscan/exporters/gp7_writer.py",
     } <= set(files):
         raise ValueError("Incomplete skill")
     output.mkdir(parents=True, exist_ok=True)

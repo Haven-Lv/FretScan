@@ -1,4 +1,4 @@
-name: Package TabForge Skill
+name: Package FretScan Skill
 
 on:
   push:
@@ -22,11 +22,11 @@ jobs:
       - name: Build and test the extracted skill outside the repository
         run: |
           python scripts/package_skill.py "$GITHUB_REF_NAME"
-          python scripts/smoke_skill.py "dist/tabforge-gp-${GITHUB_REF_NAME}.zip"
+          python scripts/smoke_skill.py "dist/fretscan-gp-${GITHUB_REF_NAME}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: tested-skill
-          path: dist/tabforge-gp-*.zip
+          path: dist/fretscan-gp-*.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -45,7 +45,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "dist/tabforge-gp-${GITHUB_REF_NAME}.zip" \
+            "dist/fretscan-gp-${GITHUB_REF_NAME}.zip" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TabForge Skill $GITHUB_REF_NAME" \
+            --title "FretScan Skill $GITHUB_REF_NAME" \
             --generate-notes --verify-tag

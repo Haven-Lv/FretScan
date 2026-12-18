@@ -1,1 +1,1 @@
--r skills/tabforge-gp/requirements.txt
+-r skills/fretscan-gp/requirements.txt

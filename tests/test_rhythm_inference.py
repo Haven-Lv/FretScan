@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from tabforge.models.score import Bar, Beat
-from tabforge.recognition.pipeline import _initial_meter, _inherit_meter
-from tabforge.recognition.raster_pipeline import _RasterResult, _rhythm
+from fretscan.models.score import Bar, Beat
+from fretscan.recognition.pipeline import _initial_meter, _inherit_meter
+from fretscan.recognition.raster_pipeline import _RasterResult, _rhythm
 
 
 def read_band(groups, gap=20, double=False):

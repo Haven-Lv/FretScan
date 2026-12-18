@@ -2,13 +2,13 @@ import numpy as np
 import cv2
 import pytest
 
-from tabforge.recognition import raster_pipeline as r
-from tabforge.recognition.pdf_vector import parse_metadata_from_lines
-from tabforge.models.chords import (
+from fretscan.recognition import raster_pipeline as r
+from fretscan.recognition.pdf_vector import parse_metadata_from_lines
+from fretscan.models.chords import (
     infer_chord_name_from_diagram,
     resolve_score_pop_chords,
 )
-from tabforge.models.score import Bar, Track, ScoreDocument
+from fretscan.models.score import Bar, Track, ScoreDocument
 
 
 def test_stitched_reading_order_bounds_and_trim():
@@ -115,7 +115,7 @@ def test_simplified(shape, name):
 
 
 def test_per_beat_shapes_and_techniques():
-    from tabforge.models.ai_format import _parse_beat
+    from fretscan.models.ai_format import _parse_beat
 
     beats = [
         _parse_beat({"chord": "C", "frets": f, "n": [[3, 2, "h"], [1, 5, "s"]]})
@@ -169,8 +169,8 @@ def test_double_barline_trailing_gap_not_split():
 
 
 def test_consolidate_chords_heals_noise_and_merges_anon():
-    from tabforge.models.score import Beat, ChordDiagram
-    from tabforge.recognition.pipeline import _consolidate_chords
+    from fretscan.models.score import Beat, ChordDiagram
+    from fretscan.recognition.pipeline import _consolidate_chords
 
     g_clean = ChordDiagram(name="G", frets=[3, 2, 0, 0, 3, 3], source="diagram")
     g_noisy = ChordDiagram(name="G", frets=[3, 2, 0, None, 3, 3], source="diagram")

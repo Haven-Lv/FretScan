@@ -8,7 +8,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
-.tabforge_data/
+.fretscan_data/
 outputs/
 *.gp
 *.gp5

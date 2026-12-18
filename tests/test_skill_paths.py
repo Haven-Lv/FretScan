@@ -8,7 +8,7 @@ import importlib.util
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/tabforge-gp/scripts/score.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/fretscan-gp/scripts/score.py"
 
 
 @pytest.fixture
@@ -16,7 +16,7 @@ def score(tmp_path):
     spec = importlib.util.spec_from_file_location("score", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.HOME = tmp_path / ".tabforge"
+    module.HOME = tmp_path / ".fretscan"
     return module
 
 
@@ -29,7 +29,7 @@ def test_job_export(score, tmp_path):
     assert work.parent == score.HOME / "temp"
     assert score.retention() == 7
     draft = work / "review.tab.json"
-    assert score.default_output(draft, {}) == folder / "TabForge导出/曲谱.gp"
+    assert score.default_output(draft, {}) == folder / "FretScan导出/曲谱.gp"
     data = {
         "metadata": {"title": "成都"},
         "bars": [{"meter": "4/4", "beats": [{"d": "1", "n": [[1, 0]]}]}],
@@ -55,7 +55,7 @@ def test_job_export(score, tmp_path):
         assert (result.returncode == 0) == success, result.stderr
 
     export()
-    out = folder / "TabForge导出"
+    out = folder / "FretScan导出"
     first = out / "成都.gp"
     assert first.read_bytes().startswith(b"PK")
     first.write_bytes(b"original")

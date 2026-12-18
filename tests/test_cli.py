@@ -20,7 +20,7 @@ def test_cli_convert_command(tmp_path: Path):
         [
             sys.executable,
             "-m",
-            "tabforge",
+            "fretscan",
             "convert",
             str(p1),
             str(p2),
@@ -37,7 +37,7 @@ def test_cli_convert_command(tmp_path: Path):
 
 def test_cli_without_subcommand():
     proc = subprocess.run(
-        [sys.executable, "-m", "tabforge"], capture_output=True, timeout=10
+        [sys.executable, "-m", "fretscan"], capture_output=True, timeout=10
     )
     assert proc.returncode == 2
     assert all(name in proc.stderr for name in (b"extract", b"build", b"convert"))

@@ -1,4 +1,4 @@
-"""python -m tabforge 本地识谱和曲谱转换。"""
+"""python -m fretscan 本地识谱和曲谱转换。"""
 
 import argparse
 from pathlib import Path
@@ -106,7 +106,7 @@ def _build(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="tabforge", description="TabForge 吉他谱识别与校对"
+        prog="fretscan", description="FretScan 吉他谱识别与校对"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     convert = commands.add_parser("convert", help="按输入顺序合并转换")

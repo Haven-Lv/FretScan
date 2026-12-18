@@ -1,4 +1,4 @@
-"""Run TabForge locally. Codex reviews the score between extract and export."""
+"""Run FretScan locally. Codex reviews the score between extract and export."""
 
 import argparse
 from contextlib import contextmanager
@@ -24,8 +24,8 @@ SKILL = Path(__file__).resolve().parents[1]
 
 def project(explicit):
     root = Path(explicit).expanduser().resolve() if explicit else SKILL
-    for candidate in (root, root / "skills/tabforge-gp"):
-        if (candidate / "tabforge/__main__.py").is_file():
+    for candidate in (root, root / "skills/fretscan-gp"):
+        if (candidate / "fretscan/__main__.py").is_file():
             return candidate
     raise SystemExit("找不到识谱引擎，请检查 --project 或重新安装完整 Skill")
 
@@ -91,7 +91,7 @@ def environment(root):
         version = health()
         if version and state == {"python": version, "requirements": fingerprint}:
             return str(python)
-        print("正在初始化 TabForge 用户环境…", flush=True)
+        print("正在初始化 FretScan 用户环境…", flush=True)
         stamp.unlink(missing_ok=True)
         env = dict(os.environ, PYTHONUTF8="1")
         for key in ("PYTHONPATH", "PYTHONHOME", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"):
@@ -100,16 +100,16 @@ def environment(root):
             if env_dir.exists() and any(env_dir.iterdir()):
                 if env_dir.is_symlink() or not (
                     (env_dir / "pyvenv.cfg").exists()
-                    or (env_dir / ".tabforge-managed").is_file()
+                    or (env_dir / ".fretscan-managed").is_file()
                 ):
-                    raise SystemExit(f"请检查非 TabForge 目录 {env_dir}")
-                if (env_dir / ".tabforge-managed").is_file():
+                    raise SystemExit(f"请检查非 FretScan 目录 {env_dir}")
+                if (env_dir / ".fretscan-managed").is_file():
                     with TemporaryDirectory(dir=HOME) as tmp:
                         env_dir.rename(Path(tmp) / "broken")
                 else:
                     env_dir.rename(HOME / f"venv-broken-{uuid.uuid4().hex}")
             env_dir.mkdir(exist_ok=True)
-            (env_dir / ".tabforge-managed").touch()
+            (env_dir / ".fretscan-managed").touch()
             subprocess.run(
                 [sys.executable, "-I", "-m", "venv", str(env_dir)], check=True, env=env
             )
@@ -143,9 +143,9 @@ def environment(root):
         return str(python)
 
 
-HOME = Path.home() / ".tabforge"
-JOB = ".tabforge-job.json"
-EXPORT_DIR = "TabForge导出"
+HOME = Path.home() / ".fretscan"
+JOB = ".fretscan-job.json"
+EXPORT_DIR = "FretScan导出"
 
 
 def safe_name(value):
@@ -320,14 +320,14 @@ def main():
     extract = actions.add_parser("extract")
     extract.add_argument("inputs", nargs="+", type=Path)
     extract.add_argument(
-        "--work", type=Path, help="自定义工作目录，默认存入 ~/.tabforge/temp"
+        "--work", type=Path, help="自定义工作目录，默认存入 ~/.fretscan/temp"
     )
     check = actions.add_parser("check")
     check.add_argument("draft", type=Path)
     export = actions.add_parser("export")
     export.add_argument("draft", type=Path)
     export.add_argument(
-        "output", nargs="?", type=Path, help="默认在原图旁的 TabForge导出 中生成 GP"
+        "output", nargs="?", type=Path, help="默认在原图旁的 FretScan导出 中生成 GP"
     )
     export.add_argument(
         "--format",
@@ -340,7 +340,7 @@ def main():
         raise SystemExit("需要 Python 3.11 或更高版本")
     python = environment(root)
     env = {**os.environ, "PYTHONUTF8": "1"}
-    env["TABFORGE_DATA_DIR"] = str(HOME)
+    env["FRETSCAN_DATA_DIR"] = str(HOME)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
@@ -352,7 +352,7 @@ def main():
             [
                 python,
                 "-m",
-                "tabforge",
+                "fretscan",
                 *cmd,
             ],
             cwd=root,
@@ -365,14 +365,14 @@ def main():
             [
                 python,
                 "-c",
-                "from tabforge.formats import EXPORTERS; from tabforge.recognition.raster_pipeline import _get_ocr; "
+                "from fretscan.formats import EXPORTERS; from fretscan.recognition.raster_pipeline import _get_ocr; "
                 "assert 'gp' in EXPORTERS and _get_ocr() is not None, 'OCR initialization failed'",
             ],
             cwd=root,
             env=env,
             check=True,
         )
-        print(f"TabForge 就绪，使用 {python}")
+        print(f"FretScan 就绪，使用 {python}")
         return
 
     if args.action == "extract":
