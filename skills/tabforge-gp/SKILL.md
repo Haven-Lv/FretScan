@@ -9,7 +9,9 @@ description: 用户发来吉他六线谱、弹唱谱、指弹谱的图片、截�
 
 ## 定位和输入
 
-使用当前 Skill 目录的 `scripts/score.py`（Python 3.11+）。脚本依次查找 `--project`、`TABFORGE_HOME`、Skill 目录下的 `project.local.txt`（一行本机项目根路径）、仓库内相对路径、当前目录，优先使用项目的 `.venv`。未找到时定位现有 TabForge 仓库，在子命令前加 `--project "项目根目录"`。需要依赖时参照项目 README。不要用同名旧副本替换用户指定的项目。
+用 Python 3.11+ 执行本 Skill 目录的 `scripts/score.py`。Release ZIP 自带 `tabforge/`、`docs/AI_REFINE.md` 和 `requirements.txt`，无需另下项目。直接运行 extract 即可自动在本 Skill 内创建 .venv 并安装依赖，首次安装需要联网。用户要求安装或诊断时可先运行 `python "脚本目录/score.py" setup`，核对退出状态、引擎路径与 OCR 自检。安装失败时排查 Python、venv、目录写权限和网络后重试，不要向系统 Python 安装依赖。
+
+用户指定了项目时在子命令前加 `--project "项目根目录"`。默认优先使用包内引擎。开发版没有内置引擎时，按 TABFORGE_HOME、project.local.txt、仓库相对路径、当前目录查找已有项目，优先使用其 .venv。
 
 查看所有原图，按用户顺序及连续小节号分曲、排序，检查拼图、重叠和截断。每首单独运行。附件须有可读文件路径才能交给 OCR，先查可用附件和工作区，缺原件时再请用户提供。使用新的工作目录和输出名，默认把成品放在本地原图目录或附件对应的工作区。避免覆盖已有文件。除非用户明确指定外，图片、JSON 和成品均留在本地。
 

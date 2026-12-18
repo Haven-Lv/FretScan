@@ -6,28 +6,46 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release-skill:
+  package:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Package skill
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test the extracted skill outside the repository
         run: |
-          mkdir -p dist
-          test -f skills/tabforge-gp/SKILL.md
-          cd skills
-          zip -r "../dist/tabforge-gp-${GITHUB_REF_NAME}.zip" tabforge-gp
+          python scripts/package_skill.py "$GITHUB_REF_NAME"
+          python scripts/smoke_skill.py "dist/tabforge-gp-${GITHUB_REF_NAME}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-skill
+          path: dist/tabforge-gp-*.zip
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Create GitHub Release and upload skill
+  release-skill:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-skill
+          path: dist
+      - name: Publish the tested ZIP
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             "dist/tabforge-gp-${GITHUB_REF_NAME}.zip" \
+            --repo "$GITHUB_REPOSITORY" \
             --title "TabForge Skill $GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+            --generate-notes --verify-tag

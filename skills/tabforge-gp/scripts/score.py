@@ -1,6 +1,7 @@
 """Run TabForge locally. Codex reviews the score between extract and export."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ def project(explicit):
     local = config.read_text(encoding="utf-8-sig").strip() if config.exists() else None
     for candidate in (
         explicit,
+        SKILL,
         os.getenv("TABFORGE_HOME"),
         local,
         SKILL.parents[1],
@@ -33,6 +35,67 @@ def project(explicit):
         if candidate == explicit:
             break
     raise SystemExit("找不到 TabForge，请用 --project 指定项目根目录")
+
+
+def environment(root):
+    """Bootstrap only the bundled engine. Leave external project environments alone."""
+    env_dir = root / ".venv"
+    python = env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if root != SKILL:
+        return str(python) if python.is_file() else sys.executable
+
+    requirements = root / "requirements.txt"
+    if not requirements.is_file():
+        raise SystemExit("缺少 requirements.txt，请重新解压完整的 Skill ZIP")
+    stamp = env_dir / ".tabforge-ready"
+    fingerprint = hashlib.sha256(requirements.read_bytes()).hexdigest()
+    if (
+        python.is_file()
+        and (env_dir / "pyvenv.cfg").is_file()
+        and stamp.is_file()
+        and stamp.read_text().strip() == fingerprint
+    ):
+        return str(python)
+
+    # An interrupted install leaves no success marker. Retry without clearing user files.
+    print("正在初始化 TabForge 独立环境，首次安装需要联网…", flush=True)
+    stamp.unlink(missing_ok=True)
+    if not python.is_file() or not (env_dir / "pyvenv.cfg").exists():
+        subprocess.run([sys.executable, "-I", "-m", "venv", str(env_dir)], check=True)
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    for key in ("PYTHONPATH", "PYTHONHOME", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"):
+        env.pop(key, None)
+    subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-m",
+            "pip",
+            "--disable-pip-version-check",
+            "--require-virtualenv",
+            "install",
+            "--prefer-binary",
+            "--no-input",
+            "-r",
+            str(requirements),
+        ],
+        check=True,
+        env=env,
+        cwd=root,
+    )
+    subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "import cv2, guitarpro, pymupdf, rapidocr_onnxruntime, fastapi, scipy, httpx",
+        ],
+        check=True,
+        env=env,
+        cwd=root,
+    )
+    stamp.write_text(fingerprint, encoding="ascii")
+    return str(python)
 
 
 def verify(path, score):
@@ -56,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project")
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("setup", help="预装独立环境并检查引擎")
     extract = actions.add_parser("extract")
     extract.add_argument("inputs", nargs="+", type=Path)
     extract.add_argument("--work", required=True, type=Path)
@@ -66,22 +130,43 @@ def main():
     export.add_argument("output", type=Path)
     args = parser.parse_args()
     root = project(args.project)
-    python = (
-        root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    )
+    if sys.version_info < (3, 11):
+        raise SystemExit("需要 Python 3.11 或更高版本")
+    python = environment(root)
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if root == SKILL:
+        env.pop("PYTHONPATH", None)
+        env.pop("PYTHONHOME", None)
+        env.pop("PYTHONSAFEPATH", None)
+        env["PYTHONNOUSERSITE"] = "1"
 
     def run(*cmd):
         subprocess.run(
             [
-                str(python) if python.is_file() else sys.executable,
+                python,
                 "-m",
                 "tabforge",
                 *cmd,
             ],
             cwd=root,
             check=True,
-            env={**os.environ, "PYTHONUTF8": "1"},
+            env=env,
         )
+
+    if args.action == "setup":
+        subprocess.run(
+            [
+                python,
+                "-c",
+                "from tabforge.api.app import EXPORTERS; from tabforge.recognition.raster_pipeline import _get_ocr; "
+                "assert 'gp' in EXPORTERS and _get_ocr() is not None, 'OCR initialization failed'",
+            ],
+            cwd=root,
+            env=env,
+            check=True,
+        )
+        print(f"TabForge 就绪，使用 {python}")
+        return
 
     if args.action == "extract":
         inputs = [p.resolve(strict=True) for p in args.inputs]

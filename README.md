@@ -63,10 +63,36 @@ python -m tabforge convert tab.png -o song.musicxml
 
 完整 AI 精修协议说明与提示词模板见 [docs/AI_REFINE.md](docs/AI_REFINE.md)。
 
-## 下载 TabForge Skill
+## 用一个 ZIP 安装 Codex Skill
 
-`skills/tabforge-gp` 可作为独立 Skill 使用。前往 [GitHub Releases](https://github.com/Haven-Lv/TabForge/releases/latest) 下载 `tabforge-gp-<版本号>.zip`，解压后即可获得完整 Skill 文件。每次推送 `v` 开头的版本标签（例如 `v1.0.0`）时，GitHub Actions 会自动打包并发布。
+只想让 Agent 把吉他谱转成 GP 文件时，下载 [最新 Release](https://github.com/Haven-Lv/TabForge/releases/latest) 里的 **`tabforge-gp-v*.zip`** 即可。包中包含识谱引擎、导出器和校对说明，无需克隆仓库或启动网页服务。访问私有 Release 需要仓库读取权限，也可使用已有的本地 ZIP。
 
+### 复制给 Agent 的安装指令
+
+```text
+请帮我安装 TabForge 的 tabforge-gp Skill。
+1. 如果我附上了 ZIP，优先用该文件。否则用已登录的 GitHub 账号，从 Haven-Lv/TabForge 最新正式 Release 下载 tabforge-gp-v*.zip。不要下载 Source code，也不要索要令牌。
+2. 检查 Python 3.11+、venv 和 pip 是否可用。将 ZIP 中的 tabforge-gp 文件夹安装到 Codex 的 skills 目录（优先使用 CODEX_HOME/skills，未设置时使用 ~/.codex/skills）。已有旧版时，先备份到 skills 目录外，再安装新版本。
+3. 确认 tabforge-gp/SKILL.md、tabforge-gp/tabforge/__main__.py 和 tabforge-gp/requirements.txt 存在。用上面确认的 Python 执行安装目录中的 scripts/score.py setup，允许它联网创建独立环境并安装依赖。
+4. 检查命令退出状态和 OCR 自检结果。告诉我实际安装路径、安装是否成功，以及如何用一张图片试用。失败时说明原因，保留备份。
+```
+
+### 手动安装与使用
+
+1. 准备 Python 3.11 或更高版本（推荐 3.12，需包含 `venv` 和 `pip`）。将 ZIP 解压到可写的 Codex 技能目录，确保只有一层 `tabforge-gp` 文件夹。
+2. 在新会话中发一张六线谱图片，告诉 Agent “请用 $tabforge-gp 对照原图精修并导出 GP 文件”。Agent 负责两轮看图校对，脚本负责本地识别、校验和导出。
+3. 首次转换会在 Skill 目录创建 `.venv` 并联网安装依赖。也可以先在该目录执行 `python scripts/score.py setup` 检查 OCR 和导出器。安装中断可重试，依赖清单未变时复用环境。后续本地识谱无需联网，Agent 服务本身可能需要网络。
+
+需要浏览器编辑器、试听或开发环境时，请使用上面的完整项目安装方式。
+
+### 发布 Skill
+
+推送版本标签（例如 `v0.1.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
+
+```bash
+python scripts/package_skill.py v0.1.0
+python scripts/smoke_skill.py dist/tabforge-gp-v0.1.0.zip
+```
 ## 接入本地 Ollama 或通用视觉 API（可选）
 
 点击右上角「视觉模型配置」：

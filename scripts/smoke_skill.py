@@ -1,0 +1,50 @@
+"""Cold-start and reuse a release ZIP without the source checkout on sys.path."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+
+def smoke(archive):
+    with TemporaryDirectory(prefix="tabforge smoke ") as tmp:
+        base = Path(tmp)
+        with ZipFile(archive) as bundle:
+            if bundle.testzip() is not None:
+                raise ValueError("ZIP checksum failed")
+            bundle.extractall(base)
+        skill = base / "tabforge-gp"
+        env = dict(os.environ, PYTHONUTF8="1")
+        for key in ("TABFORGE_HOME", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+            env.pop(key, None)
+
+        def run(*args):
+            subprocess.run(
+                [sys.executable, str(skill / "scripts/score.py"), *args],
+                cwd=base,
+                env=env,
+                check=True,
+            )
+
+        draft = base / "test.tab.json"
+        draft.write_text(
+            json.dumps(
+                {"bars": [{"meter": "4/4", "beats": [{"d": "1", "n": [[1, 0]]}]}]}
+            ),
+            encoding="utf-8",
+        )
+        run("check", str(draft))
+        marker = skill / ".venv/.tabforge-ready"
+        before = marker.stat().st_mtime_ns
+        env["PIP_NO_INDEX"] = "1"
+        run("setup")
+        run("export", str(draft), str(base / "test.gp"))
+        if before != marker.stat().st_mtime_ns:
+            raise RuntimeError("Unexpected reinstall on second run")
+
+
+if __name__ == "__main__":
+    smoke(sys.argv[1])
