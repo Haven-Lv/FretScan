@@ -15,10 +15,11 @@
 
 ```powershell
 # 在项目目录下执行（Windows 示例）
-.\.venv\Scripts\python.exe -m tabforge extract "曲谱.pdf" -o "曲谱.tab.json" --pages-dir "pages"
+.\.venv\Scripts\python.exe -m tabforge extract "曲谱.pdf" -o "曲谱.tab.json" --pages-dir "pages" --systems-dir "systems"
 ```
 
 - `--pages-dir "pages"` 会把 PDF 每页渲染为 `page_1.png`、`page_2.png`…，方便交给 AI 对照查看。
+- `--systems-dir "systems"`（可选）会按小节定位框将每个谱行单独裁切为 `p1_r1.png`、`p1_r2.png`…，适合高密度扫描谱逐行放大核对。
 
 ### 第 2 步：把原图 + `.tab.json` 交给 AI 精修与二次复查
 
@@ -99,11 +100,15 @@
 | `chords` | 公共和弦指法表，6 弦到 1 弦写法：品位 0～9 用 6 字符紧凑串（如 `"x32010"`，禁弹用 `x`）；含 10 品及以上用数组 `[null, 10, 12, 12, 11, 10]`；标准和弦即使不写也会由内置 316 和弦库自动补全 |
 | `review_issues` | 初识时的异常快照（只读提示，导入编译时会忽略并重新校验） |
 | `bars[].meter` | 拍号，如 `"4/4"`、`"6/8"`、`"3/4"` |
+| `bars[].page` / `row` | 可选只读定位提示，标注该小节在原图中的 1-based 页码与谱行序号 |
 | `bars[].section` | 可选段落名，如 `"前奏"`、`"主歌"`、`"副歌"` |
+| `bars[].repeat_start` / `repeat_end` | 普通反复记号：`repeat_start: true` 为反复起点，`repeat_end: 2` 为反复终点及演奏次数 |
+| `bars[].volta` | 跳房子（一二房子）编号数组，如 `[1]`、`[2]`、`[1, 2]` |
+| `bars[].directions` | 曲式跳转记号数组，支持 `"Segno"`、`"Coda"`、`"Fine"`、`"ToCoda"`、`"DC"`、`"DCAlCoda"`、`"DCAlFine"`、`"DS"`、`"DSAlCoda"`、`"DSAlFine"` |
 | `beats[].d` | 时值：`"1"` 全音、`"2"` 二分、`"4"` 四分、`"8"` 八分、`"16"` 十六分；附点加 `.`（如 `"8."`）；三连音加 `/3`（如 `"8/3"`） |
-| `beats[].n` | 音符数组 `[[弦号, 品位], ...]`，**最细 1 弦为 `1`，最粗 6 弦为 `6`**；弹唱拨弦写 `"x"`（编译时按当前和弦自动算品位），闷音写 `"X"`，数字品位写整数 `0..24`；技巧放第 3 项（`"h"` 击弦、`"p"` 勾弦、`"s"` 滑音、`"~"` 揉弦、`"pm"` 闷音、`"b1"` 推弦、`tie` 延音） |
-| `beats[].chord` | 和弦变化时填写；若本拍指法与顶层 `chords` 不同，可加 `"frets": "x30003"` 覆盖单拍指法 |
-| `beats[].strum` | 扫弦/琶音方向：`"down"`、`"up"`、`"arpeggio_down"`、`"arpeggio_up"`（无特殊手改音符时可省略 `n`，编译时自动按和弦生成） |
+| `beats[].n` | 音符数组 `[[弦号, 品位], ...]`，**最细 1 弦为 `1`，最粗 6 弦为 `6`**；弹唱拨弦写 `"x"`（编译时按当前和弦自动算品位），闷音写 `"X"`，数字品位写整数 `0..24`；技巧放第 3 项（`"h"` 击弦、`"p"` 勾弦、`"s"` 滑音、`"~"` 揉弦、`"pm"` 闷音、`"st"` 断音、`"ghost"` 幽灵音、`"b1"` 推弦、`"tie_start"` / `"tie"` 延音） |
+| `beats[].chord` | 和弦变化时填写（同时兼容 `D/F#` 与 `D/#F` 写法）；若本拍指法与顶层 `chords` 不同，可加 `"frets": "x30003"` 覆盖单拍指法，导出 GP 时保留原和弦显示名 |
+| `beats[].strum` | 扫弦/琶音方向（按吉他演奏方向）：`"down"`（下扫，对应六线谱 `↑`）、`"up"`（上扫，对应六线谱 `↓`）、`"arpeggio_down"`、`"arpeggio_up"`（无特殊手改音符时可省略 `n`，编译时自动按和弦生成） |
 | `beats[].rest` | 休止符时写 `true` |
 | `beats[].lyric` | 本拍对应的中文歌词 |
 

@@ -9,6 +9,28 @@ from ..models.chords import normalize_chord_name
 from ..models.score import Bar, Beat, ChordDiagram, ScoreDocument, TabNote, Track
 from .validator import clean_xml, key_info, prepare_score
 
+_DIRECTION_WORDS = {
+    "Fine": "Fine",
+    "ToCoda": "To Coda",
+    "DaCoda": "To Coda",
+    "DaDoubleCoda": "To Double Coda",
+    "DC": "D.C.",
+    "DaCapo": "D.C.",
+    "DCAlCoda": "D.C. al Coda",
+    "DaCapoAlCoda": "D.C. al Coda",
+    "DCAlFine": "D.C. al Fine",
+    "DaCapoAlFine": "D.C. al Fine",
+    "DS": "D.S.",
+    "DalSegno": "D.S.",
+    "DaSegno": "D.S.",
+    "DSAlCoda": "D.S. al Coda",
+    "DalSegnoAlCoda": "D.S. al Coda",
+    "DaSegnoAlCoda": "D.S. al Coda",
+    "DSAlFine": "D.S. al Fine",
+    "DalSegnoAlFine": "D.S. al Fine",
+    "DaSegnoAlFine": "D.S. al Fine",
+}
+
 _TYPES = {
     1: "whole",
     2: "half",
@@ -200,6 +222,8 @@ def _beat(
             for kind in ties:
                 _add(marks, "tied", type=kind)
             _technical(marks, n, pending)
+            if n.technique.staccato:
+                _add(_add(marks, "articulations"), "staccato")
             if b.strum != "none":
                 _add(marks, "arpeggiate", direction=b.strum.split("_")[-1])
         if not i and b.lyric:
@@ -208,7 +232,9 @@ def _beat(
             _add(lyric, "text", b.lyric)
 
 
-def _direction(measure: ET.Element, words: str = "", tempo: int | None = None) -> None:
+def _direction(
+    measure: ET.Element, words: str = "", tempo: int | None = None, symbol: str = ""
+) -> None:
     direction = _add(measure, "direction", placement="above")
     dt = _add(direction, "direction-type")
     if tempo:
@@ -216,6 +242,8 @@ def _direction(measure: ET.Element, words: str = "", tempo: int | None = None) -
         _add(metro, "beat-unit", "quarter")
         _add(metro, "per-minute", tempo)
         _add(direction, "sound", tempo=str(tempo))
+    elif symbol:
+        _add(dt, symbol)
     else:
         _add(dt, "words", words)
 
@@ -256,12 +284,17 @@ def export_musicxml_bytes(score: ScoreDocument) -> bytes:
             measure = _add(part, "measure", number=str(i + 1))
             if bar.is_anacrusis:
                 measure.set("implicit", "yes")
-            if bar.repeat_start:
-                _add(
-                    _add(measure, "barline", location="left"),
-                    "repeat",
-                    direction="forward",
-                )
+            if bar.repeat_start or bar.volta:
+                left_barline = _add(measure, "barline", location="left")
+                if bar.repeat_start:
+                    _add(left_barline, "repeat", direction="forward")
+                if bar.volta:
+                    _add(
+                        left_barline,
+                        "ending",
+                        number=",".join(str(v) for v in bar.volta),
+                        type="start",
+                    )
             meter = (bar.time_numerator, bar.time_denominator)
             if meter != previous:
                 _attributes(measure, t, bar, divisions, m.key_signature, i == 0)
@@ -270,6 +303,13 @@ def export_musicxml_bytes(score: ScoreDocument) -> bytes:
                 _direction(measure, tempo=bar.tempo or m.tempo)
             if bar.section:
                 _direction(measure, bar.section)
+            for mark in bar.directions:
+                if mark in ("Segno", "SegnoSegno"):
+                    _direction(measure, symbol="segno")
+                elif mark in ("Coda", "DoubleCoda"):
+                    _direction(measure, symbol="coda")
+                elif mark in _DIRECTION_WORDS:
+                    _direction(measure, _DIRECTION_WORDS[mark])
             for b in bar.beats:
                 if b.text:
                     _direction(measure, b.text)
@@ -278,13 +318,22 @@ def export_musicxml_bytes(score: ScoreDocument) -> bytes:
                         measure, b.chord, b.chord_diagram or doc.chords.get(b.chord)
                     )
                 _beat(measure, b, t, divisions, pending)
-            if bar.repeat_end:
-                _add(
-                    _add(measure, "barline", location="right"),
-                    "repeat",
-                    direction="backward",
-                    times=str(bar.repeat_end),
-                )
+            if bar.repeat_end or bar.volta:
+                right_barline = _add(measure, "barline", location="right")
+                if bar.repeat_end:
+                    _add(
+                        right_barline,
+                        "repeat",
+                        direction="backward",
+                        times=str(bar.repeat_end),
+                    )
+                if bar.volta:
+                    _add(
+                        right_barline,
+                        "ending",
+                        number=",".join(str(v) for v in bar.volta),
+                        type="stop" if bar.repeat_end else "discontinue",
+                    )
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 

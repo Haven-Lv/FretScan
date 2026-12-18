@@ -262,7 +262,7 @@ def _detect_barlines(ink, ys, left, right, g):
     clean = _remove_staff_lines(strip, [y - a for y in ys], g)
     for x0, r in _runs(np.count_nonzero(vertical, axis=0) >= 0.75 * (bottom - top)):
         x = left + (x0 + r - 1) // 2
-        if x - cuts[-1] < 0.55 * g or right - x < 0.55 * g:
+        if x - cuts[-1] < 0.55 * g or right - x < 1.2 * g:
             continue
         rows = np.flatnonzero(strip[:, x0:r].any(axis=1))
         if (
@@ -390,7 +390,8 @@ def _symbol(crop, parts=()):
 def _arrow(crop, g):
     n = max(1, round(0.85 * g))
     widths = np.count_nonzero(crop, axis=1)
-    direction = "down" if widths[-n:].sum() >= widths[:n].sum() else "up"
+    # 六线谱上 1 弦在顶、6 弦在底：箭头朝上（顶宽）为从 6 弦扫向 1 弦的下扫（down），朝下（底宽）为上扫（up）。
+    direction = "up" if widths[-n:].sum() >= widths[:n].sum() else "down"
     mid = crop[n // 2 : len(crop) - n // 2]
     centers = np.array([np.flatnonzero(row).mean() for row in mid if row.any()])
     if (
@@ -562,10 +563,14 @@ def _lyrics(gray, x0=0, boxes=None):
 
 
 def _wing_direction(crop, g):
-    """从尖端向内找同时向两侧张开的斜翼，避免把符杆起点的叉当箭头。"""
+    """从尖端向内找同时向两侧张开的斜翼，避免把符杆起点的叉当箭头。
+
+    六线谱上箭头朝上（尖端在顶部）表示从粗弦扫向细弦的下扫（down），
+    箭头朝下（尖端在底部）表示从细弦扫向粗弦的上扫（up）。
+    """
     center = crop.shape[1] // 2
     span = round(0.85 * g)
-    for direction, tip in (("down", crop[::-1]), ("up", crop)):
+    for direction, tip in (("up", crop[::-1]), ("down", crop)):
         rows, cols = np.nonzero(tip[:span])
         left = np.zeros(span)
         right = np.zeros(span)
@@ -605,7 +610,7 @@ def _remove_internal_stems(clean, g):
                 | band[:, x + w + d : x + w + 2 * d].any(axis=1)
             )
             erase[y : y + h, x : x + w] |= bare[:, None]
-        if h < 2.2 * g:
+        if h < 1.75 * g:
             continue
         cx = x + w // 2
         radius = min(round(0.65 * g), cx, clean.shape[1] - cx - 1)
@@ -665,6 +670,8 @@ def _events(
     ]
     events, modifiers = [], []
     strings = [[] for _ in ys]
+    arrow_boxes = []
+    candidates = []
     for x, y, w, h, area in _components(clean):
         cx = start + x + w / 2
         if area < 0.023 * g * g or min(cx - start, end - cx) < 0.23 * g:
@@ -673,6 +680,24 @@ def _events(
         if h >= 2.2 * g and h >= 1.6 * w:
             direction = _wing_direction(crop, g) or _arrow(crop, g)
             events.append((cx, None, direction))
+            arrow_boxes.append((x, y, x + w, y + h))
+            continue
+        if h >= 1.75 * g and h >= 1.6 * w:
+            direction = _wing_direction(crop, g)
+            if direction:
+                events.append((cx, None, direction))
+                arrow_boxes.append((x, y, x + w, y + h))
+                continue
+        candidates.append((x, y, w, h, area, cx))
+    for x, y, w, h, area, cx in candidates:
+        # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块），避免被误识为品位数字或揉弦。
+        rel_cx = x + w / 2
+        if any(
+            ax0 - 0.22 * g <= rel_cx <= ax1 + 0.22 * g
+            and y + h >= ay0 - 0.35 * g
+            and y <= ay1 + 0.35 * g
+            for ax0, ay0, ax1, ay1 in arrow_boxes
+        ):
             continue
         cy = a + y + h / 2
         s = min(range(len(ys)), key=lambda i: abs(ys[i] - cy))
@@ -1074,6 +1099,8 @@ def recognize_raster_page(
             events = _events(
                 ink, ys, start, end, g, box, boxes, first_in_system=start == left
             )
+            if end == right and start != left and not events and end - start < 2.2 * g:
+                continue
             if start == left and end != right and end - start < 3.5 * g:
                 if not events or any(
                     "TAB" in t[-1].upper().replace(" ", "")
@@ -1123,10 +1150,18 @@ def recognize_raster_page(
                 if direction:
                     beat.strum = direction
             for beat in bar.beats:
+                if beat.strum == "none":
+                    continue
                 crossed = {n.string for n in beat.notes if n.source_symbol == "pluck_x"}
-                if beat.strum != "none" and len(crossed) >= 3:
+                if len(crossed) >= 3:
                     # 扫弦音组由当前和弦生成，避免重复播放叠印的叉。
                     beat.notes = [n for n in beat.notes if n.source_symbol != "pluck_x"]
+                # 清除扫弦箭头同列被弦线交叉或箭翼触发的低置信度残留杂音。
+                if beat.notes and all(
+                    n.confidence < 0.88 or n.technique.vibrato for n in beat.notes
+                ):
+                    beat.notes.clear()
+                    beat.confidence = 1.0
             _merge_leading_arpeggio(bar, xs, g)
             if not xs:
                 bar.warnings.append(

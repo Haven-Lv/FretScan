@@ -136,3 +136,76 @@ def test_weak_template_rejected(monkeypatch):
     )
     monkeypatch.setattr(cv2, "matchTemplate", lambda *args: np.array([[0.45]]))
     assert r._symbol(np.ones((12, 7), np.uint8)) == ("", 0)
+
+
+def test_strum_arrow_direction_semantics():
+    g = 20
+    # 箭头朝上（尖端在顶）：六线谱 6->1 下扫（down）
+    up_arrow = np.zeros((60, 25), np.uint8)
+    cv2.line(up_arrow, (12, 0), (12, 59), 255, 2)
+    cv2.line(up_arrow, (12, 0), (3, 12), 255, 2)
+    cv2.line(up_arrow, (12, 0), (21, 12), 255, 2)
+    assert r._wing_direction(up_arrow, g) == "down"
+    assert r._arrow(up_arrow, g) == "down"
+
+    # 箭头朝下（尖端在底）：六线谱 1->6 上扫（up）
+    down_arrow = up_arrow[::-1].copy()
+    assert r._wing_direction(down_arrow, g) == "up"
+    assert r._arrow(down_arrow, g) == "up"
+
+
+def test_double_barline_trailing_gap_not_split():
+    g = 20
+    ys = tuple(30 + i * g for i in range(6))
+    ink = np.zeros((170, 320), np.uint8)
+    for y in ys:
+        ink[y, 20:300] = 255
+    # 正常小节线 + 末尾窄双纵线（距右边界 12px < 1.2*g）
+    ink[ys[0] : ys[-1] + 1, 160] = 255
+    ink[ys[0] : ys[-1] + 1, 288] = 255
+    ink[ys[0] : ys[-1] + 1, 297:300] = 255
+    cuts = r._detect_barlines(ink, ys, 20, 300, g)
+    assert len(cuts) == 3 and cuts[0] == 20 and cuts[-1] == 300
+
+
+def test_consolidate_chords_heals_noise_and_merges_anon():
+    from tabforge.models.score import Beat, ChordDiagram
+    from tabforge.recognition.pipeline import _consolidate_chords
+
+    g_clean = ChordDiagram(name="G", frets=[3, 2, 0, 0, 3, 3], source="diagram")
+    g_noisy = ChordDiagram(name="G", frets=[3, 2, 0, None, 3, 3], source="diagram")
+    anon_g = ChordDiagram(name="Chord1", frets=[3, 2, 0, None, 3, 3], source="diagram")
+    anon_u1 = ChordDiagram(name="Chord2", frets=[5, 7, 7, 6, 5, 5], source="diagram")
+    anon_u2 = ChordDiagram(name="Chord3", frets=[5, 7, 7, 6, 5, 5], source="diagram")
+    doc = ScoreDocument(
+        chords={
+            "G": g_clean,
+            "Chord1": anon_g,
+            "Chord2": anon_u1,
+            "Chord3": anon_u2,
+        },
+        tracks=[
+            Track(
+                bars=[
+                    Bar(
+                        index=0,
+                        beats=[
+                            Beat(chord="G", chord_diagram=g_clean.model_copy()),
+                            Beat(chord="G", chord_diagram=g_clean.model_copy()),
+                            Beat(chord="G", chord_diagram=g_noisy),
+                            Beat(chord="Chord1", chord_diagram=anon_g),
+                            Beat(chord="Chord2", chord_diagram=anon_u1),
+                            Beat(chord="Chord3", chord_diagram=anon_u2),
+                        ],
+                    )
+                ]
+            )
+        ],
+    )
+    _consolidate_chords(doc)
+    beats = doc.tracks[0].bars[0].beats
+    assert beats[2].chord_diagram.frets == [3, 2, 0, 0, 3, 3]
+    assert beats[3].chord == "G"
+    assert beats[3].chord_diagram.frets == [3, 2, 0, 0, 3, 3]
+    assert beats[4].chord == beats[5].chord == "Chord1"
+    assert set(doc.chords) == {"G", "Chord1"}

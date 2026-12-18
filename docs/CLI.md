@@ -35,8 +35,8 @@ tabforge --help
 ### 命令行批量转换与 AI 精修闭环
 
 ```bash
-# 1. 提取面向 AI 精修的极简谱面 JSON，同时渲染原图页供 AI 对照
-python -m tabforge extract song.pdf -o song.tab.json --pages-dir pages
+# 1. 提取面向 AI 精修的极简谱面 JSON，同时渲染原图页（可选按谱行切图）供 AI 对照
+python -m tabforge extract song.pdf -o song.tab.json --pages-dir pages --systems-dir systems
 
 # 2. AI 精修完成后校验拍数与和弦
 python -m tabforge build song.tab.json --check

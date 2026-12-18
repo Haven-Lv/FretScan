@@ -76,6 +76,35 @@ _SLIDES = {
     "in_below": 16,
     "in_above": 32,
 }
+_DIRECTION_TARGETS = {
+    "Coda": "Coda",
+    "DoubleCoda": "DoubleCoda",
+    "Segno": "Segno",
+    "SegnoSegno": "SegnoSegno",
+    "Fine": "Fine",
+}
+_DIRECTION_JUMPS = {
+    "ToCoda": "DaCoda",
+    "DaCoda": "DaCoda",
+    "DaDoubleCoda": "DaDoubleCoda",
+    "DC": "DaCapo",
+    "DaCapo": "DaCapo",
+    "DCAlCoda": "DaCapoAlCoda",
+    "DaCapoAlCoda": "DaCapoAlCoda",
+    "DaCapoAlDoubleCoda": "DaCapoAlDoubleCoda",
+    "DCAlFine": "DaCapoAlFine",
+    "DaCapoAlFine": "DaCapoAlFine",
+    "DS": "DaSegno",
+    "DalSegno": "DaSegno",
+    "DaSegno": "DaSegno",
+    "DSAlCoda": "DaSegnoAlCoda",
+    "DalSegnoAlCoda": "DaSegnoAlCoda",
+    "DaSegnoAlCoda": "DaSegnoAlCoda",
+    "DaSegnoAlDoubleCoda": "DaSegnoAlDoubleCoda",
+    "DSAlFine": "DaSegnoAlFine",
+    "DalSegnoAlFine": "DaSegnoAlFine",
+    "DaSegnoAlFine": "DaSegnoAlFine",
+}
 
 
 def _add(
@@ -209,11 +238,24 @@ def _track(
     _add(connection, "ForeOneChannelPerString", "false")
     _add(track, "PlaybackState", "Default")
     _add(track, "AudioEngineState", "MIDI")
-    lyrics = " ".join(b.lyric for bar in t.bars for b in bar.beats if b.lyric)
-    if lyrics:
-        line = _add(_add(track, "Lyrics", dispatched="true"), "Line")
-        _add(line, "Text", lyrics, cd=True)
-        _add(line, "Offset", 0)
+    first_lyric_bar = next(
+        (bi for bi, bar in enumerate(t.bars) if any(b.lyric for b in bar.beats)),
+        None,
+    )
+    if first_lyric_bar is not None:
+        tokens = [
+            b.lyric.replace(" ", "+") if b.lyric else ""
+            for bar in t.bars[first_lyric_bar:]
+            for b in bar.beats
+            if not b.is_rest
+            and not (b.notes and all(n.technique.tie_destination for n in b.notes))
+        ]
+        while tokens and tokens[-1] == "":
+            tokens.pop()
+        if tokens:
+            line = _add(_add(track, "Lyrics", dispatched="true"), "Line")
+            _add(line, "Text", " ".join(tokens), cd=True)
+            _add(line, "Offset", first_lyric_bar)
     p = _add(_add(_add(track, "Staves"), "Staff"), "Properties")
     _prop(p, "CapoFret", "Fret", t.capo)
     _prop(p, "FretCount", "Fret", 24)
@@ -293,6 +335,8 @@ def _note(parent: Element, t: Track, n: TabNote, hopo_dest: bool) -> None:
             origin=_bool(fx.tie_origin),
             destination=_bool(fx.tie_destination),
         )
+    if fx.staccato:
+        _add(note, "Accent", 1)
     if fx.vibrato:
         _add(note, "Vibrato", "Slight")
     if fx.ghost:
@@ -394,18 +438,22 @@ def _gpif(score: ScoreDocument) -> bytes:
         for k in ("Tracks", "MasterBars", "Bars", "Voices", "Beats", "Notes", "Rhythms")
     )
     for i, t in enumerate(score.tracks):
-        # 同名和弦可能出现多个把位，独立编号保留每拍的原图。
+        # 同名和弦可能出现多个把位，独立 ID 保留每拍原图，但显示名称保持原和弦名。
         diagrams = dict(score.chords)
         for measure in t.bars:
             for beat in measure.beats:
                 if not beat.chord or not beat.chord_diagram:
                     continue
-                key = beat.chord
+                display_name = beat.chord
+                key = display_name
                 suffix = 1
                 while key in diagrams and diagrams[key] != beat.chord_diagram:
                     suffix += 1
-                    key = f"{beat.chord}_{suffix}"
-                diagrams[key] = beat.chord_diagram
+                    key = f"{display_name}_{suffix}"
+                diagram = beat.chord_diagram
+                if diagram.name != display_name:
+                    diagram = diagram.model_copy(update={"name": display_name})
+                diagrams[key] = diagram
                 beat.chord = key
         _track(tracks, t, i, diagrams)
     refs = {}
@@ -428,6 +476,15 @@ def _gpif(score: ScoreDocument) -> bytes:
                 end=_bool(bar.repeat_end > 0),
                 count=bar.repeat_end,
             )
+        if bar.volta:
+            _add(mb, "AlternateEndings", " ".join(str(v) for v in bar.volta))
+        if bar.directions:
+            dirs_el = _add(mb, "Directions")
+            for mark in bar.directions:
+                if mark in _DIRECTION_TARGETS:
+                    _add(dirs_el, "Target", _DIRECTION_TARGETS[mark])
+                elif mark in _DIRECTION_JUMPS:
+                    _add(dirs_el, "Jump", _DIRECTION_JUMPS[mark])
         if bar.section:
             section = _add(mb, "Section")
             _add(section, "Letter")

@@ -289,3 +289,115 @@ def test_export_gp7_has_real_gp8_instrument_set_tuning_and_chord_display():
             pos += 4
     assert flags.get("System/drawChordInScore") is True
     assert flags.get("Global/DrawChords") is True
+
+
+def test_export_directions_volta_staccato_lyrics_offset_and_multivoicing():
+    doc = ScoreDocument(
+        metadata=ScoreMetadata(title="曲式测试", artist="测试", tempo=72),
+        chords={
+            "G": ChordDiagram(name="G", frets=[3, 2, 0, 0, 3, 3], source="manual"),
+        },
+        tracks=[
+            Track(
+                bars=[
+                    # 第 1 小节：纯器乐前奏（无歌词），简化 G 指法 + Segno
+                    Bar(
+                        index=0,
+                        directions=["Segno"],
+                        beats=[
+                            Beat(
+                                chord="G",
+                                chord_diagram=ChordDiagram(
+                                    name="G", frets=[3, 0, 0, 0, 3, 0], source="manual"
+                                ),
+                                duration=DurationValue(base=1),
+                                notes=[
+                                    TabNote(
+                                        string=6,
+                                        fret=3,
+                                        technique=NoteTechnique(staccato=True),
+                                    )
+                                ],
+                            )
+                        ],
+                    ),
+                    # 第 2 小节：一房子 + ToCoda + 完整 G 指法 + 歌词从此处开始
+                    Bar(
+                        index=1,
+                        volta=[1],
+                        directions=["ToCoda"],
+                        repeat_end=2,
+                        beats=[
+                            Beat(
+                                chord="G",
+                                duration=DurationValue(base=2),
+                                strum="down",
+                                lyric="晴",
+                            ),
+                            Beat(
+                                duration=DurationValue(base=2),
+                                strum="up",
+                                lyric="天",
+                            ),
+                        ],
+                    ),
+                    # 第 3 小节：二房子 + Coda + DSAlCoda
+                    Bar(
+                        index=2,
+                        volta=[2],
+                        directions=["Coda", "DSAlCoda"],
+                        beats=[
+                            Beat(
+                                duration=DurationValue(base=1),
+                                strum="down",
+                                lyric="好",
+                            )
+                        ],
+                    ),
+                ]
+            )
+        ],
+    )
+
+    # 1. GP7 验证
+    gp7_bytes = export_gp7_bytes(doc)
+    with zipfile.ZipFile(io.BytesIO(gp7_bytes)) as zf:
+        root = ET.fromstring(zf.read("Content/score.gpif"))
+    mbs = root.findall("MasterBars/MasterBar")
+    assert mbs[0].findtext("Directions/Target") == "Segno"
+    assert mbs[1].findtext("AlternateEndings") == "1"
+    assert mbs[1].findtext("Directions/Jump") == "DaCoda"
+    assert mbs[2].findtext("AlternateEndings") == "2"
+    assert mbs[2].findtext("Directions/Target") == "Coda"
+    assert mbs[2].findtext("Directions/Jump") == "DaSegnoAlCoda"
+    assert root.findtext("Notes/Note/Accent") == "1"
+    assert root.findtext("Tracks/Track/Lyrics/Line/Offset") == "1"
+    assert root.findtext("Tracks/Track/Lyrics/Line/Text") == "晴 天 好"
+    # 多把位同名和弦的显示名应全部保持为 "G"，不带 "_2"
+    items = root.findall(
+        ".//Property[@name='DiagramCollection']/Items/Item"
+    )
+    assert len(items) == 2
+    assert {it.attrib["name"] for it in items} == {"G"}
+    assert {it.attrib["id"] for it in items} == {"G", "G_2"}
+
+    # 2. GP5 验证
+    gp5_bytes = export_gp5_bytes(doc)
+    parsed = gp.parse(io.BytesIO(gp5_bytes), encoding="gbk")
+    assert parsed.tracks[0].measures[0].voices[0].beats[0].notes[0].effect.staccato
+    assert parsed.measureHeaders[1].repeatAlternative == 1
+    assert parsed.measureHeaders[2].repeatAlternative == 2
+    assert parsed.measureHeaders[0].direction.name == "Segno"
+    assert parsed.measureHeaders[1].fromDirection.name == "Da Coda"
+    assert parsed.measureHeaders[2].direction.name == "Coda"
+    assert parsed.measureHeaders[2].fromDirection.name == "Da Segno al Coda"
+
+    # 3. MusicXML 验证
+    xml_root = ET.fromstring(export_musicxml_bytes(doc))
+    measures = xml_root.findall("part/measure")
+    assert measures[0].find(".//direction-type/segno") is not None
+    assert measures[0].find(".//notations/articulations/staccato") is not None
+    assert measures[1].find("barline[@location='left']/ending").attrib["number"] == "1"
+    assert measures[2].find(".//direction-type/coda") is not None
+    words = [w.text for w in measures[2].findall(".//direction-type/words")]
+    assert "D.S. al Coda" in words

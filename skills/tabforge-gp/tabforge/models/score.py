@@ -44,6 +44,7 @@ class NoteTechnique(BaseModel):
     tie_origin: bool = False
     tie_destination: bool = False
     ghost: bool = False
+    staccato: bool = False
 
 
 class TabNote(BaseModel):
@@ -99,9 +100,13 @@ class Bar(BaseModel):
     section: str = ""
     repeat_start: bool = False
     repeat_end: int = 0
+    volta: list[int] = Field(default_factory=list)
+    directions: list[str] = Field(default_factory=list)
     is_anacrusis: bool = False
     beats: list[Beat] = Field(default_factory=list)
     source_slice: SourceBox | None = None
+    source_page: int | None = None
+    source_row: int | None = None
     system_index: int = 0
     warnings: list[BarWarning] = Field(default_factory=list)
 

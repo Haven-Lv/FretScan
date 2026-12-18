@@ -21,6 +21,35 @@ _SLIDES = {
     "out_down": "outDownwards",
     "out_up": "outUpwards",
 }
+_GP5_TARGETS = {
+    "Coda": "Coda",
+    "DoubleCoda": "Double Coda",
+    "Segno": "Segno",
+    "SegnoSegno": "Segno Segno",
+    "Fine": "Fine",
+}
+_GP5_JUMPS = {
+    "ToCoda": "Da Coda",
+    "DaCoda": "Da Coda",
+    "DaDoubleCoda": "Da Double Coda",
+    "DC": "Da Capo",
+    "DaCapo": "Da Capo",
+    "DCAlCoda": "Da Capo al Coda",
+    "DaCapoAlCoda": "Da Capo al Coda",
+    "DaCapoAlDoubleCoda": "Da Capo al Double Coda",
+    "DCAlFine": "Da Capo al Fine",
+    "DaCapoAlFine": "Da Capo al Fine",
+    "DS": "Da Segno",
+    "DalSegno": "Da Segno",
+    "DaSegno": "Da Segno",
+    "DSAlCoda": "Da Segno al Coda",
+    "DalSegnoAlCoda": "Da Segno al Coda",
+    "DaSegnoAlCoda": "Da Segno al Coda",
+    "DaSegnoAlDoubleCoda": "Da Segno al Double Coda",
+    "DSAlFine": "Da Segno al Fine",
+    "DalSegnoAlFine": "Da Segno al Fine",
+    "DaSegnoAlFine": "Da Segno al Fine",
+}
 
 
 def sanitize_gbk_text(text: str) -> str:
@@ -53,6 +82,7 @@ def _note(beat: gm.Beat, n: TabNote, dynamic: str, continuation: bool) -> gm.Not
     e.hammer = fx.hammer_on or fx.pull_off
     e.palmMute = fx.palm_mute
     e.ghostNote = fx.ghost
+    e.staccato = fx.staccato
     e.vibrato = fx.vibrato
     if fx.slide != "none":
         e.slides = [getattr(g.SlideType, _SLIDES[fx.slide])]
@@ -162,6 +192,15 @@ def export_gp5_bytes(score: ScoreDocument) -> bytes:
         header.timeSignature.denominator.value = bar.time_denominator
         header.isRepeatOpen = bar.repeat_start
         header.repeatClose = bar.repeat_end - 1 if bar.repeat_end else -1
+        if bar.volta:
+            header.repeatAlternative = sum(
+                1 << (v - 1) for v in bar.volta if 1 <= v <= 8
+            )
+        for mark in bar.directions:
+            if mark in _GP5_TARGETS:
+                header.direction = g.DirectionSign(name=_GP5_TARGETS[mark])
+            elif mark in _GP5_JUMPS:
+                header.fromDirection = g.DirectionSign(name=_GP5_JUMPS[mark])
         if bar.section:
             header.marker = g.Marker(title=_text(bar.section))
         song.measureHeaders.append(header)

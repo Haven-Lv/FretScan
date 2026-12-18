@@ -324,7 +324,7 @@ def _extract_system(
         head = next(
             (
                 direction
-                for y, direction in ((a, "up"), (b, "down"))
+                for y, direction in ((a, "down"), (b, "up"))
                 if any(
                     abs(x - u) + abs(y - v) < 0.3 * g
                     and 0.2 * g < abs(u - r) < g
@@ -362,7 +362,7 @@ def _extract_system(
         elif top - 0.45 * g <= t.y <= bottom + 0.45 * g and left <= t.x < right:
             string = min(range(len(ys)), key=lambda i: abs(t.y - ys[i])) + 1
             if t.text in ("↑", "↓"):
-                arrows.append((t.x, "up" if t.text == "↑" else "down"))
+                arrows.append((t.x, "down" if t.text == "↑" else "up"))
             elif t.text in ("×", "x", "X") or (
                 t.text.isdecimal() and int(t.text) <= 24
             ):
@@ -379,6 +379,8 @@ def _extract_system(
     events.extend((x, None, d) for x, d in arrows)
     for start, end in zip(cuts, cuts[1:]):
         local = sorted((e for e in events if start <= e[0] < end), key=lambda e: e[0])
+        if end == right and start != left and not local and end - start < 2.2 * g:
+            continue
         if start == left and end != right and not local:
             if end - start < 5 * g or any(
                 start <= t.x < end

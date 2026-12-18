@@ -25,9 +25,18 @@ _FLAGS = {
     "tie": "tie_destination",
     "tie_start": "tie_origin",
     "ghost": "ghost",
+    "st": "staccato",
 }
 _TRACK = {"string_count", "capo", "tuning", "name", "instrument_program"}
-_BAR = {"section", "tempo", "repeat_start", "repeat_end", "is_anacrusis"}
+_BAR = {
+    "section",
+    "tempo",
+    "repeat_start",
+    "repeat_end",
+    "volta",
+    "directions",
+    "is_anacrusis",
+}
 _BEAT = {"chord", "strum", "lyric", "text", "dynamic"}
 
 
@@ -187,7 +196,12 @@ def _track_dict(track, chords):
     meta.update(capo=track.capo, tuning=track.tuning, string_count=track.string_count)
     bars = []
     for i, bar in enumerate(track.bars, 1):
-        item = dict(bar=i, meter=f"{bar.time_numerator}/{bar.time_denominator}")
+        item = dict(bar=i)
+        if bar.source_page is not None:
+            item["page"] = bar.source_page
+        if bar.source_row is not None:
+            item["row"] = bar.source_row
+        item["meter"] = f"{bar.time_numerator}/{bar.time_denominator}"
         item.update(bar.model_dump(include=_BAR, exclude_defaults=True))
         item["beats"] = [_beat(b, chords) for b in bar.beats]
         bars.append(item)
@@ -234,6 +248,8 @@ def _parse_track(data):
                 index=i,
                 time_numerator=num,
                 time_denominator=den,
+                source_page=item.get("page"),
+                source_row=item.get("row"),
                 beats=[_parse_beat(b) for b in item.get("beats", [])],
                 **{k: item[k] for k in _BAR if k in item},
             )

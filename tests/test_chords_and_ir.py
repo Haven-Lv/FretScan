@@ -176,3 +176,29 @@ def test_rational_duration_and_validator():
     padded = auto_pad_or_trim_bar_beats(doc.tracks[0].bars[0])
     total = sum((b.duration.to_fraction() for b in padded), Fraction(0))
     assert total == Fraction(4, 1)
+
+
+def test_leading_accidental_chords_and_pop_shapes():
+    from tabforge.models.chords import (
+        infer_chord_name_from_diagram,
+        normalize_chord_name,
+    )
+
+    assert normalize_chord_name("D/#F") == "D/F#"
+    assert normalize_chord_name("D/♯F") == "D/F#"
+    assert normalize_chord_name("G/bB") == "G/Bb"
+    assert normalize_chord_name("#Fm7") == "F#m7"
+    assert normalize_chord_name("bBmaj7") == "Bbmaj7"
+    assert normalize_chord_name("#F#") is None
+
+    for pattern, expected in [
+        ("320033", "G"),
+        ("022033", "Em7"),
+        ("032000", "Cmaj7"),
+        ("032033", "Cadd9"),
+        ("000233", "Dsus4"),
+        ("002033", "A7sus4"),
+        ("000033", "Em7/D"),
+    ]:
+        frets = [None if c == "x" else int(c) for c in pattern]
+        assert infer_chord_name_from_diagram(frets) == expected

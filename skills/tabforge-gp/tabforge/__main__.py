@@ -17,6 +17,36 @@ def _extract(result, args):
             (args.pages_dir / f"page_{i}.png").write_bytes(
                 encode_png_bytes(page.image_bgr)
             )
+    if getattr(args, "systems_dir", None):
+        args.systems_dir.mkdir(parents=True, exist_ok=True)
+        boxes: dict[tuple[int, int], list[float]] = {}
+        for bar in score.tracks[0].bars:
+            if not bar.source_slice or not bar.source_page or not bar.source_row:
+                continue
+            s = bar.source_slice
+            key = (bar.source_page, bar.source_row)
+            if key not in boxes:
+                boxes[key] = [s.x, s.y, s.x + s.w, s.y + s.h]
+            else:
+                b = boxes[key]
+                b[0] = min(b[0], s.x)
+                b[1] = min(b[1], s.y)
+                b[2] = max(b[2], s.x + s.w)
+                b[3] = max(b[3], s.y + s.h)
+        for (page_no, row_no), (x0, y0, x1, y1) in sorted(boxes.items()):
+            if not 1 <= page_no <= len(result.pages):
+                continue
+            img = result.pages[page_no - 1].image_bgr
+            h, w = img.shape[:2]
+            pad_x, pad_y = int(0.02 * w), int(0.01 * h)
+            crop = img[
+                max(0, int(y0 * h) - pad_y) : min(h, int(y1 * h) + pad_y),
+                max(0, int(x0 * w) - pad_x) : min(w, int(x1 * w) + pad_x),
+            ]
+            if crop.size:
+                (args.systems_dir / f"p{page_no}_r{row_no}.png").write_bytes(
+                    encode_png_bytes(crop)
+                )
     bars = score.tracks[0].bars
     lyrics = sum(len(b.lyric) for bar in bars for b in bar.beats)
     print(
@@ -89,6 +119,7 @@ def main():
         )
         cmd.add_argument("--dpi", type=int, default=220)
     extract.add_argument("--pages-dir", type=Path)
+    extract.add_argument("--systems-dir", type=Path)
     build = commands.add_parser("build", help="校验并编译谱面 JSON")
     build.add_argument("input", type=Path)
     build.add_argument(

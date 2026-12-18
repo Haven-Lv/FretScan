@@ -34,7 +34,7 @@ def test_roundtrip_and_recompute():
                         "d": "8/3:2",
                         "chord": "C",
                         "frets": "x32013",
-                        "n": [[1, "x"], [2, "X"], [3, 3, "h p s ~ pm b1 tie ghost"]],
+                        "n": [[1, "x"], [2, "X"], [3, 3, "h p s ~ pm b1 tie ghost st"]],
                     },
                     {"d": "16../5:4", "rest": True},
                     {
@@ -72,7 +72,33 @@ def test_roundtrip_and_recompute():
     assert new[0].notes[0].fret == 0 and new[1].notes[-1].fret == 0
     assert new[2].notes[0].fret == 3 and new[2].notes[1].technique.dead_note
     assert new[2].notes[2].technique.palm_mute
+    assert new[2].notes[2].technique.staccato
     assert new[4].chord_diagram.barres == [10]
+
+
+def test_ai_format_page_row_volta_and_directions():
+    data = {
+        "bars": [
+            {
+                "bar": 1,
+                "page": 2,
+                "row": 1,
+                "meter": "4/4",
+                "volta": [1],
+                "directions": ["Segno", "ToCoda"],
+                "beats": [{"d": "1", "n": [[1, 0, "st"]]}],
+            }
+        ]
+    }
+    score = ai_dict_to_score(data)
+    bar = score.tracks[0].bars[0]
+    assert bar.source_page == 2 and bar.source_row == 1
+    assert bar.volta == [1] and bar.directions == ["Segno", "ToCoda"]
+    assert bar.beats[0].notes[0].technique.staccato
+    dumped = score_to_ai_dict(score)["bars"][0]
+    assert dumped["page"] == 2 and dumped["row"] == 1
+    assert dumped["volta"] == [1] and dumped["directions"] == ["Segno", "ToCoda"]
+    assert dumped["beats"][0]["n"] == [[1, 0, "st"]]
 
 
 def test_full_score():
@@ -99,9 +125,21 @@ def test_cli(tmp_path, monkeypatch):
     img = tmp_path / "tab.png"
     img.write_bytes(make_numeric_tab_png())
     path = tmp_path / "test.tab.json"
-    run("extract", img, "-o", path, "--pages-dir", tmp_path)
+    run(
+        "extract",
+        img,
+        "-o",
+        path,
+        "--pages-dir",
+        tmp_path,
+        "--systems-dir",
+        tmp_path / "sys",
+    )
     assert (tmp_path / "page_1.png").read_bytes().startswith(b"\x89PNG")
-    assert json.loads(path.read_bytes())["format"] == "tabforge-ai-v1"
+    assert (tmp_path / "sys/p1_r1.png").read_bytes().startswith(b"\x89PNG")
+    extracted = json.loads(path.read_bytes())
+    assert extracted["format"] == "tabforge-ai-v1"
+    assert extracted["bars"][0]["page"] == 1 and extracted["bars"][0]["row"] == 1
     run("build", path, "--check")
     assert not (tmp_path / "test.gp").exists()
     run("build", path, "--all", "-o", tmp_path)

@@ -9,6 +9,7 @@ from time import monotonic
 
 from ..exporters.validator import resolve_score as _resolve
 from ..log_store import log_event
+from ..models.chords import infer_chord_name_from_diagram
 from ..models.score import ScoreDocument, ScoreMetadata, Track
 from .cancel import check_cancelled
 from .pdf_vector import _quantize, extract_vector_pdf_page
@@ -48,6 +49,121 @@ def _inherit_meter(bar, meter, rhythm):
         end = bar.source_slice.x + bar.source_slice.w
         if end > xs[-1]:
             _quantize(bar, xs, end, [], [], 0, 1)
+
+
+def _is_anon_chord(name: str | None) -> bool:
+    return bool(name and re.fullmatch(r"Chord\d+", name))
+
+
+def _shape_distance(a: list[int | None], b: list[int | None]) -> float:
+    if len(a) != len(b):
+        return float("inf")
+    dist = 0.0
+    for i, (fa, fb) in enumerate(zip(a, b)):
+        if fa == fb:
+            continue
+        # 国内和弦图常省略低音弦禁弹叉，0 与 None 视为极近差异。
+        if i <= 1 and {fa, fb} == {None, 0}:
+            dist += 0.25
+        else:
+            dist += 1.0
+    return dist
+
+
+def _consolidate_chords(score: ScoreDocument) -> None:
+    """整曲跨小节聚类和弦图：多数投票修复水印噪点，合并匿名 ChordN。"""
+    named_shapes: dict[str, Counter] = {}
+    named_diagrams: dict[str, dict[tuple, object]] = {}
+    for track in score.tracks:
+        for bar in track.bars:
+            for beat in bar.beats:
+                if (
+                    beat.chord
+                    and not _is_anon_chord(beat.chord)
+                    and beat.chord_diagram is not None
+                ):
+                    key = (
+                        tuple(beat.chord_diagram.frets),
+                        beat.chord_diagram.base_fret,
+                    )
+                    named_shapes.setdefault(beat.chord, Counter())[key] += 1
+                    named_diagrams.setdefault(beat.chord, {})[key] = beat.chord_diagram
+
+    consensus: dict[str, object] = {}
+    for name, counts in named_shapes.items():
+        # 频次优先，同频优先内弦无缺点的指法。
+        best_key = max(
+            counts,
+            key=lambda k: (counts[k], -sum(f is None for f in k[0][2:])),
+        )
+        consensus[name] = named_diagrams[name][best_key].model_copy(
+            update={"name": name}
+        )
+
+    anon_canonical: dict[tuple, tuple[str, object]] = {}
+    for track in score.tracks:
+        for bar in track.bars:
+            for beat in bar.beats:
+                if not beat.chord or beat.chord_diagram is None:
+                    continue
+                if not _is_anon_chord(beat.chord):
+                    ref = consensus.get(beat.chord)
+                    if (
+                        ref is not None
+                        and _shape_distance(beat.chord_diagram.frets, ref.frets) <= 1.0
+                    ):
+                        beat.chord_diagram = ref.model_copy(deep=True)
+                    continue
+                inferred = infer_chord_name_from_diagram(beat.chord_diagram.frets)
+                if inferred:
+                    beat.chord = inferred
+                    beat.chord_diagram = (
+                        consensus[inferred].model_copy(deep=True)
+                        if inferred in consensus
+                        and _shape_distance(
+                            beat.chord_diagram.frets, consensus[inferred].frets
+                        )
+                        <= 1.0
+                        else beat.chord_diagram.model_copy(update={"name": inferred})
+                    )
+                    continue
+                candidates = [
+                    (_shape_distance(beat.chord_diagram.frets, d.frets), name, d)
+                    for name, d in consensus.items()
+                ]
+                close = [c for c in candidates if c[0] <= 1.0]
+                if close:
+                    close.sort(key=lambda c: c[0])
+                    if len(close) == 1 or close[0][0] + 0.25 < close[1][0]:
+                        _, matched_name, matched_diag = close[0]
+                        beat.chord = matched_name
+                        beat.chord_diagram = matched_diag.model_copy(deep=True)
+                        continue
+                shape_key = (
+                    tuple(beat.chord_diagram.frets),
+                    beat.chord_diagram.base_fret,
+                )
+                if shape_key not in anon_canonical:
+                    anon_name = f"Chord{len(anon_canonical) + 1}"
+                    anon_canonical[shape_key] = (
+                        anon_name,
+                        beat.chord_diagram.model_copy(update={"name": anon_name}),
+                    )
+                canon_name, canon_diag = anon_canonical[shape_key]
+                beat.chord = canon_name
+                beat.chord_diagram = canon_diag.model_copy(deep=True)
+
+    # 重建顶层和弦字典，清理已被合并掉的旧匿名和弦。
+    rebuilt = {}
+    for name, diagram in score.chords.items():
+        if not _is_anon_chord(name):
+            rebuilt[name] = consensus.get(name, diagram)
+    for track in score.tracks:
+        for bar in track.bars:
+            for beat in bar.beats:
+                if beat.chord and beat.chord_diagram:
+                    rebuilt.setdefault(beat.chord, beat.chord_diagram)
+    score.chords = rebuilt
 
 
 def recognize_documents(
@@ -160,14 +276,17 @@ def recognize_documents(
     score.tracks = [track]
     meter = _initial_meter(results)
     system = -1
-    for result in results:
+    for page_idx, result in enumerate(results):
         check_cancelled(cancel_event)
         previous = None
         meter = result.time_signature or meter
         for bar in result.bars:
-            if previous != bar.system_index:
+            page_row = bar.system_index
+            if previous != page_row:
                 system += 1
-                previous = bar.system_index
+                previous = page_row
+            bar.source_page = page_idx + 1
+            bar.source_row = page_row + 1
             bar.system_index = system
             if result.time_signature is None and (
                 bar.time_numerator,
@@ -193,6 +312,7 @@ def recognize_documents(
     score.metadata = ScoreMetadata(**metadata)
     score.recognition_engine = "+".join(sorted(engines)) or "cpu"
     report("validate", "汇总和弦与校验乐谱", 0, 1, 92)
+    _consolidate_chords(score)
     score = _resolve(score, tab_style)
     bars = score.tracks[0].bars
     warnings = score.warnings + [w for bar in bars for w in bar.warnings]

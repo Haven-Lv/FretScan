@@ -94,18 +94,44 @@ CHORD_LIBRARY.update(
         }.items()
     }
 )
-_PATTERN = re.compile(r"([A-Ga-g][#b]?)([^/]*)(?:/([A-Ga-g][#b]?))?")
+_PATTERN = re.compile(
+    r"([#b]?[A-Ga-g][#b]?)([^/]*)(?:/([#b]?[A-Ga-g][#b]?))?"
+)
+
+
+def _canonical_note(raw: str) -> str | None:
+    if len(raw) == 1:
+        return raw.upper()
+    if len(raw) == 2:
+        if raw[0] in "#b" and raw[1].isalpha():
+            return raw[1].upper() + raw[0]
+        if raw[0].isalpha() and raw[1] in "#b":
+            return raw[0].upper() + raw[1]
+    return None
 
 
 _SIMPLIFIED = {
     (3, 0, 0, 0, 0, 0): "G6",
     (3, 0, 0, 0, 3, 0): "G",
+    (3, 2, 0, 0, 3, 3): "G",
+    (0, 2, 2, 0, 3, 3): "Em7",
+    (0, 0, 2, 0, 3, 0): "Em7",
+    (0, 0, 0, 2, 3, 2): "D",
+    (0, 0, 0, 2, 3, 3): "Dsus4",
+    (0, 0, 0, 2, 3, 0): "Dsus2",
+    (None, None, 0, 0, 3, 3): "Em7/D",
+    (0, 0, 0, 0, 3, 3): "Em7/D",
+    (None, 0, 2, 0, 3, 3): "A7sus4",
+    (0, 0, 2, 0, 3, 3): "A7sus4",
     **{
         (bass, *shape): name
         for bass in (None, 0)
         for shape, name in [
             ((3, 0, 0, 1, 0), "C"),
             ((3, 0, 0, 0, 3), "C"),
+            ((3, 2, 0, 0, 0), "Cmaj7"),
+            ((3, 2, 0, 3, 0), "Cadd9"),
+            ((3, 2, 0, 3, 3), "Cadd9"),
             ((0, 3, 2, 1, 0), "Fmaj7"),
             ((0, 3, 0, 1, 0), "Fmaj7/A"),
             ((0, 0, 2, 1, 0), "Am7"),
@@ -135,6 +161,13 @@ def normalize_chord_name(raw: str) -> str | None:
     if not match:
         return None
     root, q, bass = match.groups()
+    root = _canonical_note(root)
+    if not root:
+        return None
+    if bass:
+        bass = _canonical_note(bass)
+        if not bass:
+            return None
     q = {
         "M": "",
         "M7": "maj7",
@@ -147,7 +180,7 @@ def normalize_chord_name(raw: str) -> str | None:
     q = {"maj": "", "min": "m", "min7": "m7", "sus": "sus4"}.get(q, q)
     if q not in _FORMS:
         return None
-    return root.capitalize() + q + ("/" + bass.capitalize() if bass else "")
+    return root + q + ("/" + bass if bass else "")
 
 
 def get_chord_diagram(name: str) -> ChordDiagram | None:
