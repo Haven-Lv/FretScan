@@ -19,23 +19,14 @@
     ["arpeggio_down", "↓ 琶音"],
     ["arpeggio_up", "↑ 琶音"],
   ];
-  const VLM_PRESETS = {
-    ollama: { base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5vl:7b", api_key: "" },
-    dashscope: { base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-vl-max" },
-    siliconflow: { base_url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-VL-72B-Instruct" },
-    openai: { base_url: "https://api.openai.com/v1", model: "gpt-4o" },
-  };
-
   const state = {
     sessionId: null,
     files: [],
     pages: [],
     score: null,
     summary: null,
-    settings: null,
     activeBar: 0,
     selectedNote: null, // { beatIdx, string }
-    detectedModels: [],
     dirty: false,
     alphaApi: null,
     playerReady: false,
@@ -57,7 +48,6 @@
     metaKey: $("metaKey"),
     exportGroup: $("exportGroup"),
     btnOpenLogs: $("btnOpenLogs"),
-    btnOpenSettings: $("btnOpenSettings"),
     btnLoadDemo: $("btnLoadDemo"),
     btnImportJson: $("btnImportJson"),
     jsonFileInput: $("jsonFileInput"),
@@ -71,8 +61,6 @@
     btnAddMore: $("btnAddMore"),
     btnClearSession: $("btnClearSession"),
     selTabStyle: $("selTabStyle"),
-    selEngineMode: $("selEngineMode"),
-    vlmInlineStatus: $("vlmInlineStatus"),
     btnRecognize: $("btnRecognize"),
     issuesPanel: $("issuesPanel"),
     issuesBadge: $("issuesBadge"),
@@ -99,7 +87,6 @@
     btnDeleteBar: $("btnDeleteBar"),
     sliceTitle: $("sliceTitle"),
     btnViewFullPage: $("btnViewFullPage"),
-    btnReviewBarVlm: $("btnReviewBarVlm"),
     barSliceImg: $("barSliceImg"),
     sliceEmpty: $("sliceEmpty"),
     barWarningsBox: $("barWarningsBox"),
@@ -112,18 +99,6 @@
     matrixFoot: $("matrixFoot"),
     activeNoteLabel: $("activeNoteLabel"),
     techButtons: $("techButtons"),
-    settingsModal: $("settingsModal"),
-    btnCloseSettings: $("btnCloseSettings"),
-    btnCancelSettings: $("btnCancelSettings"),
-    btnSaveSettings: $("btnSaveSettings"),
-    btnTestVlm: $("btnTestVlm"),
-    btnDetectModels: $("btnDetectModels"),
-    vlmBaseUrl: $("vlmBaseUrl"),
-    vlmApiKey: $("vlmApiKey"),
-    vlmModelSelect: $("vlmModelSelect"),
-    vlmModelCustom: $("vlmModelCustom"),
-    vlmTimeout: $("vlmTimeout"),
-    vlmTestResult: $("vlmTestResult"),
     fullPageModal: $("fullPageModal"),
     fullPageTitle: $("fullPageTitle"),
     fullPageImg: $("fullPageImg"),
@@ -220,7 +195,7 @@
 
   // ---------- 健康检查与设置 ----------
 
-  async function loadHealthAndSettings() {
+  async function loadHealth() {
     try {
       const health = await apiFetch("/api/health");
       const ocrTxt = health.ocr_available ? "本地 OCR 就绪" : "OCR 降级模板模式";
@@ -228,77 +203,6 @@
       els.healthStatus.textContent = `v${health.version} · ${ocrTxt} · ${atTxt}`;
     } catch (err) {
       els.healthStatus.textContent = "无法连接本地服务";
-    }
-
-    try {
-      state.settings = await apiFetch("/api/settings");
-      syncVlmUiFromSettings();
-    } catch (err) {
-      toast("读取配置失败：" + err.message, "error");
-    }
-  }
-
-  function populateModelDropdown(models, selectedModel) {
-    const unique = [];
-    const add = (m) => {
-      if (m && !unique.includes(m)) unique.push(m);
-    };
-    if (selectedModel) add(selectedModel);
-    (models || []).forEach(add);
-
-    els.vlmModelSelect.innerHTML = "";
-    unique.forEach((m) => {
-      const opt = document.createElement("option");
-      opt.value = m;
-      opt.textContent = m;
-      els.vlmModelSelect.appendChild(opt);
-    });
-    const customOpt = document.createElement("option");
-    customOpt.value = "__custom__";
-    customOpt.textContent = unique.length ? "手动输入其他模型名…" : "手动输入模型名…";
-    els.vlmModelSelect.appendChild(customOpt);
-
-    if (selectedModel && unique.includes(selectedModel)) {
-      els.vlmModelSelect.value = selectedModel;
-      els.vlmModelCustom.hidden = true;
-      els.vlmModelCustom.value = selectedModel;
-    } else if (unique.length) {
-      els.vlmModelSelect.value = unique[0];
-      els.vlmModelCustom.hidden = true;
-      els.vlmModelCustom.value = unique[0];
-    } else {
-      els.vlmModelSelect.value = "__custom__";
-      els.vlmModelCustom.hidden = false;
-      els.vlmModelCustom.value = selectedModel || "";
-    }
-  }
-
-  function getSelectedVlmModel() {
-    if (els.vlmModelSelect.value === "__custom__") {
-      return els.vlmModelCustom.value.trim();
-    }
-    return els.vlmModelSelect.value.trim();
-  }
-
-  function syncVlmUiFromSettings() {
-    const vlm = (state.settings && state.settings.vlm) || {};
-    els.vlmBaseUrl.value = vlm.base_url || "http://127.0.0.1:11434/v1";
-    els.vlmApiKey.value = vlm.api_key || "";
-    els.vlmTimeout.value = vlm.timeout_sec || 120;
-    populateModelDropdown(state.detectedModels, vlm.model || "qwen2.5vl:7b");
-    updateVlmInlineHint();
-  }
-
-  function updateVlmInlineHint() {
-    const mode = els.selEngineMode.value;
-    const vlm = (state.settings && state.settings.vlm) || {};
-    if (mode === "cpu") {
-      els.vlmInlineStatus.textContent = "本地 CPU 离线运行，文件不上传任何云端";
-      els.vlmInlineStatus.classList.remove("active");
-    } else {
-      const label = mode === "vlm_full" ? "整页视觉识别" : "仅复核异常小节";
-      els.vlmInlineStatus.textContent = `${label} · ${vlm.model || "未设模型"} (${vlm.base_url || "未设地址"})`;
-      els.vlmInlineStatus.classList.add("active");
     }
   }
 
@@ -397,16 +301,10 @@
 
   async function runRecognition() {
     if (!state.sessionId || !state.files.length || state.recognizing) return;
-    const engineMode = els.selEngineMode.value;
     const tabStyle = els.selTabStyle.value;
     const sid = state.sessionId;
     state.recognizing = true;
-    const title =
-      engineMode === "cpu"
-        ? "本地 CPU 正在识谱"
-        : engineMode === "vlm_hybrid"
-          ? "CPU 识谱 + 视觉模型并发复核"
-          : "视觉模型按行并发识谱";
+    const title = "本地 CPU 正在识谱";
     setBusy(true, title, true);
     updateProgressUi({
       percent: 2,
@@ -419,7 +317,7 @@
       const started = await apiFetch(`/api/sessions/${sid}/recognize/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tab_style: tabStyle, engine_mode: engineMode, dpi: 220 }),
+        body: JSON.stringify({ tab_style: tabStyle, dpi: 220 }),
       });
       updateProgressUi(started);
 
@@ -1105,12 +1003,10 @@
       els.barSliceImg.hidden = false;
       els.sliceEmpty.hidden = true;
       els.btnViewFullPage.disabled = false;
-      els.btnReviewBarVlm.disabled = false;
     } else {
       els.barSliceImg.hidden = true;
       els.sliceEmpty.hidden = false;
       els.btnViewFullPage.disabled = state.pages.length === 0;
-      els.btnReviewBarVlm.disabled = true;
     }
 
     const activeWarns = (bar.warnings || []).filter((w) => w.severity !== "info");
@@ -1448,31 +1344,6 @@
     }
   }
 
-  // ---------- 单小节 VLM 复核 ----------
-
-  async function reviewCurrentBarWithVlm() {
-    const bar = activeBarObj();
-    if (!bar || !state.sessionId) return;
-    setBusy(true, `正在调用视觉模型复核第 ${bar.index + 1} 小节…`);
-    try {
-      const data = await apiFetch(`/api/sessions/${state.sessionId}/bars/${bar.index}/vlm-review`, {
-        method: "POST",
-      });
-      state.score = data.score;
-      state.summary = data.summary;
-      renderSummaryAndIssues();
-      renderBarPills();
-      renderActiveBar();
-      renderPopTabView();
-      initAndLoadAlphaTab();
-      toast(data.message, data.reviewed ? "ok" : "");
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function clearCurrentSession() {
     const oldId = state.sessionId;
     stopStatusPolling();
@@ -1538,77 +1409,6 @@
     refreshLogsModal();
   }
 
-  // ---------- 视觉模型配置弹窗 ----------
-
-  function openSettingsModal() {
-    syncVlmUiFromSettings();
-    els.vlmTestResult.hidden = true;
-    els.settingsModal.hidden = false;
-  }
-
-  function readVlmForm() {
-    const prev = (state.settings && state.settings.vlm) || {};
-    return {
-      enabled: prev.enabled || false,
-      base_url: els.vlmBaseUrl.value.trim() || "http://127.0.0.1:11434/v1",
-      api_key: els.vlmApiKey.value.trim(),
-      model: getSelectedVlmModel() || prev.model || "qwen2.5vl:7b",
-      mode: prev.mode || "hybrid",
-      timeout_sec: Math.max(20, parseFloat(els.vlmTimeout.value) || 120),
-      max_tokens: prev.max_tokens || 16384,
-    };
-  }
-
-  async function detectOrTestVlm(detectOnly = false) {
-    const vlm = readVlmForm();
-    if (detectOnly) vlm.model = "";
-    els.btnTestVlm.disabled = true;
-    els.btnDetectModels.disabled = true;
-    els.vlmTestResult.hidden = false;
-    els.vlmTestResult.className = "vlm-test-result";
-    els.vlmTestResult.textContent = detectOnly ? "正在检测可用模型列表…" : "正在测试接口连接…";
-    try {
-      const res = await apiFetch("/api/vlm/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(vlm),
-      });
-      if (res.models && res.models.length) {
-        state.detectedModels = res.models;
-        const current = getSelectedVlmModel();
-        const nextModel = res.models.includes(current) ? current : res.models[0];
-        populateModelDropdown(res.models, nextModel);
-      }
-      els.vlmTestResult.className = "vlm-test-result " + (res.ok ? "ok" : "fail");
-      els.vlmTestResult.textContent =
-        detectOnly && res.models && res.models.length
-          ? `已检测到 ${res.models.length} 个可用模型，请在上方下拉框选择`
-          : res.message;
-    } catch (err) {
-      els.vlmTestResult.className = "vlm-test-result fail";
-      els.vlmTestResult.textContent = err.message;
-    } finally {
-      els.btnTestVlm.disabled = false;
-      els.btnDetectModels.disabled = false;
-    }
-  }
-
-  async function saveSettingsFromModal() {
-    const next = Object.assign({}, state.settings || {}, { vlm: readVlmForm() });
-    try {
-      state.settings = await apiFetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(next),
-      });
-      syncVlmUiFromSettings();
-      els.settingsModal.hidden = true;
-      toast("视觉模型配置已保存", "ok");
-    } catch (err) {
-      toast("保存配置失败：" + err.message, "error");
-    }
-  }
-
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -1657,7 +1457,6 @@
         if (e.target.files && e.target.files[0]) handleJsonImport(e.target.files[0]);
       });
     }
-    els.selEngineMode.addEventListener("change", updateVlmInlineHint);
 
     // 曲目元信息即时联动
     els.metaTitle.addEventListener("change", () => {
@@ -1832,7 +1631,6 @@
       if (e.target === els.fullPageModal) els.fullPageModal.hidden = true;
     });
 
-    els.btnReviewBarVlm.addEventListener("click", reviewCurrentBarWithVlm);
 
     // 日志弹窗
     els.btnOpenLogs.addEventListener("click", openLogsModal);
@@ -1841,37 +1639,16 @@
     els.btnRefreshLogs.addEventListener("click", refreshLogsModal);
 
     // 设置弹窗（禁止点击遮罩误关，防止鼠标拖拽全选输入框文字时把弹窗关掉）
-    els.btnOpenSettings.addEventListener("click", openSettingsModal);
-    els.btnCloseSettings.addEventListener("click", () => (els.settingsModal.hidden = true));
-    els.btnCancelSettings.addEventListener("click", () => (els.settingsModal.hidden = true));
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (!els.fullPageModal.hidden) els.fullPageModal.hidden = true;
         else if (!els.logsModal.hidden) els.logsModal.hidden = true;
-        else if (!els.settingsModal.hidden) els.settingsModal.hidden = true;
       }
-    });
-    els.vlmModelSelect.addEventListener("change", () => {
-      const isCustom = els.vlmModelSelect.value === "__custom__";
-      els.vlmModelCustom.hidden = !isCustom;
-      if (isCustom) els.vlmModelCustom.focus();
-    });
-    els.btnDetectModels.addEventListener("click", () => detectOrTestVlm(true));
-    els.btnTestVlm.addEventListener("click", () => detectOrTestVlm(false));
-    els.btnSaveSettings.addEventListener("click", saveSettingsFromModal);
-    document.querySelectorAll(".preset-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = VLM_PRESETS[btn.dataset.preset];
-        if (!p) return;
-        els.vlmBaseUrl.value = p.base_url;
-        populateModelDropdown(state.detectedModels, p.model);
-        if (typeof p.api_key === "string") els.vlmApiKey.value = p.api_key;
-      });
     });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     bindEvents();
-    loadHealthAndSettings();
+    loadHealth();
   });
 })();

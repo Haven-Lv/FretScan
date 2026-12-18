@@ -91,7 +91,6 @@
           </button>
         </div>
         <button type="button" class="btn btn-ghost" id="btnOpenLogs">运行日志</button>
-        <button type="button" class="btn btn-ghost" id="btnOpenSettings">视觉模型配置</button>
       </div>
     </header>
 
@@ -142,19 +141,6 @@
                 <option value="mixed">混合谱（前奏指弹 + 主歌弹唱）</option>
               </select>
             </label>
-
-            <label class="field">
-              <span>识别引擎</span>
-              <select id="selEngineMode">
-                <option value="cpu">纯本地 CPU（默认离线）</option>
-                <option value="vlm_hybrid">CPU + 视觉模型复核异常小节</option>
-                <option value="vlm_full">视觉模型整页识别</option>
-              </select>
-            </label>
-
-            <div class="vlm-inline-status" id="vlmInlineStatus">
-              本地离线运行，无需联网
-            </div>
 
             <button type="button" class="btn btn-primary btn-block" id="btnRecognize" disabled>
               开始识别乐谱
@@ -267,7 +253,6 @@
                     <span id="sliceTitle">第 1 小节原图对照</span>
                     <div class="slice-tools">
                       <button type="button" class="btn btn-ghost btn-xs" id="btnViewFullPage">整页原图</button>
-                      <button type="button" class="btn btn-secondary btn-xs" id="btnReviewBarVlm">视觉模型复核此小节</button>
                     </div>
                   </div>
                   <div class="slice-body" id="sliceBody">
@@ -333,66 +318,6 @@
     </div>
   </div>
 
-  <!-- 通用多模态视觉接口配置弹窗 -->
-  <div class="modal-backdrop" id="settingsModal" hidden>
-    <div class="modal-dialog modal-narrow" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <div class="modal-head">
-        <h2 id="settingsTitle">视觉模型接口配置</h2>
-        <button type="button" class="icon-close" id="btnCloseSettings" aria-label="关闭">×</button>
-      </div>
-      <div class="modal-body">
-        <p class="modal-desc">
-          遵循 OpenAI 兼容协议，支持本机 Ollama、自建网关或云端视觉大模型。是否使用视觉模型，请在主页左侧「识别引擎」中选择。
-        </p>
-
-        <div class="preset-row">
-          <span>快捷预设：</span>
-          <button type="button" class="preset-btn" data-preset="ollama">本机 Ollama</button>
-          <button type="button" class="preset-btn" data-preset="dashscope">通义千问</button>
-          <button type="button" class="preset-btn" data-preset="siliconflow">硅基流动</button>
-          <button type="button" class="preset-btn" data-preset="openai">OpenAI / 自定义</button>
-        </div>
-
-        <div class="form-single">
-          <label class="field">
-            <span>接口地址（Base URL，含 /v1）</span>
-            <input type="url" id="vlmBaseUrl" placeholder="http://127.0.0.1:11434/v1" />
-          </label>
-
-          <label class="field">
-            <span>API Key（本机服务或无需鉴权可留空）</span>
-            <input type="password" id="vlmApiKey" placeholder="sk-... 或留空" autocomplete="off" />
-          </label>
-
-          <div class="field">
-            <div class="field-row-head">
-              <span>选择模型</span>
-              <button type="button" class="link-btn" id="btnDetectModels">检测可用模型</button>
-            </div>
-            <div class="model-select-row">
-              <select id="vlmModelSelect"></select>
-            </div>
-            <input type="text" id="vlmModelCustom" placeholder="输入自定义模型名称，例如 qwen2.5vl:7b" hidden />
-          </div>
-
-          <label class="field">
-            <span>单次请求超时（秒）</span>
-            <input type="number" id="vlmTimeout" min="20" max="300" value="120" />
-          </label>
-        </div>
-
-        <div class="vlm-test-result" id="vlmTestResult" hidden></div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" id="btnTestVlm">测试连接</button>
-        <div class="modal-foot-right">
-          <button type="button" class="btn btn-ghost" id="btnCancelSettings">取消</button>
-          <button type="button" class="btn btn-primary" id="btnSaveSettings">保存配置</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <!-- 整页原图查看弹窗 -->
   <div class="modal-backdrop" id="fullPageModal" hidden>
     <div class="modal-dialog modal-wide" role="dialog" aria-modal="true" aria-labelledby="fullPageTitle">
@@ -421,7 +346,7 @@
         <pre class="log-viewer" id="logViewer">暂无日志记录</pre>
       </div>
       <div class="modal-foot">
-        <span class="log-hint">记录每页识谱、视觉模型耗时、超时/499 原因及中断状态</span>
+        <span class="log-hint">记录本地识谱进度及中断状态</span>
         <button type="button" class="btn btn-primary" id="btnOkLogs">关闭</button>
       </div>
     </div>

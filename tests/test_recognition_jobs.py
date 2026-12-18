@@ -2,24 +2,18 @@
 
 from pathlib import Path
 from queue import Queue
-from threading import Barrier, Event
+from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
-import httpx
 from fastapi.testclient import TestClient
 
 from tabforge.api.app import create_app
-from tabforge.config import VlmSettings
 from tabforge.log_store import log_event, read_recent_logs
-from tabforge.models.score import Bar, BarWarning, ScoreDocument, SourceBox, Track
 from tabforge.recognition import (
     RecognitionCancelled,
-    load_inputs,
-    review_flagged_bars_with_vlm,
 )
 from tests.fixtures_generator import (
-    make_numeric_tab_png,
     make_vector_staff_plus_tab_pdf,
 )
 
@@ -48,31 +42,26 @@ def test_task_api(tmp_path, monkeypatch):
             sleep(0.02)
         raise AssertionError(data)
 
-    entered, release = Event(), Event()
+    entered = Event()
 
-    def slow_request(*args, **kwargs):
+    def slow_local(*args, cancel_event, on_progress, **kwargs):
+        on_progress(
+            dict(stage="recognize", stage_label="本地识谱", percent=10, log="开始识谱")
+        )
+        log_event("开始本地识谱")
         entered.set()
-        release.wait(10)
-        raise httpx.ReadTimeout("mock")
+        cancel_event.wait(5)
+        raise RecognitionCancelled("已中断识别")
 
     assert status()["status"] == "idle"
-    with patch("tabforge.recognition.vlm_client._request", slow_request):
-        try:
-            assert (
-                client.post(base + "/start", json={"engine_mode": "vlm_full"}).json()[
-                    "status"
-                ]
-                == "running"
-            )
-            assert entered.wait(5)
-            assert status()["stage"] == "recognize"
-            assert client.post(base + "/cancel").json()["cancelled"]
-            cancelled = wait_for("cancelled", 1.5)
-            assert cancelled["result"] is None
-            assert 0 < len(cancelled["recent_logs"]) <= 12
-            assert not (tmp_path / "sessions" / sid / "score.json").exists()
-        finally:
-            release.set()
+    with patch("tabforge.api.app.recognize_documents", slow_local):
+        assert client.post(base + "/start").json()["status"] == "running"
+        assert entered.wait(5)
+        assert status()["stage"] == "recognize"
+        assert client.post(base + "/cancel").json()["cancelled"]
+        cancelled = wait_for("cancelled", 1.5)
+        assert cancelled["result"] is None
+        assert not (tmp_path / "sessions" / sid / "score.json").exists()
 
     logs = client.get("/api/logs?lines=2").json()
     assert Path(logs["log_file"]) == tmp_path / "logs" / "tabforge.log"
@@ -83,47 +72,6 @@ def test_task_api(tmp_path, monkeypatch):
     assert set(done["result"]) == {"session_id", "score", "summary", "pages"}
     assert client.get(f"/api/sessions/{sid}/pages/0").status_code == 200
     assert client.delete(f"/api/sessions/{sid}").is_success
-
-
-def test_review_concurrency(tmp_path, monkeypatch):
-    monkeypatch.setenv("TABFORGE_DATA_DIR", str(tmp_path))
-    pages = load_inputs([("sample.png", make_numeric_tab_png())])
-    bars = [
-        Bar(
-            index=i,
-            source_slice=SourceBox(x=10 * i, y=0, w=10, h=10, coord_unit="px"),
-            warnings=[BarWarning(code="LOW_CONFIDENCE", message="test")],
-        )
-        for i in range(8)
-    ]
-    score = ScoreDocument(tracks=[Track(bars=bars)])
-    barrier = Barrier(3, timeout=3)
-    progress = []
-
-    def request(req):
-        barrier.wait()
-        raise httpx.ReadTimeout("mock")
-
-    _, accepted = review_flagged_bars_with_vlm(
-        pages,
-        score,
-        VlmSettings(),
-        transport=httpx.MockTransport(request),
-        on_progress=lambda n, total, label: progress.append((n, total)),
-    )
-    assert accepted == 0
-    assert progress == [(n, 6) for n in range(1, 7)]
-    assert sum("ReadTimeout" in line for line in read_recent_logs()[1]) == 6
-
-    def valid_review(*args):
-        beat = {"duration": 4, "notes": [[1, 3]], "confidence": 0.99}
-        return {"bars": [{"beats": [beat] * 4}]}
-
-    with patch("tabforge.recognition.vlm_client._vision", valid_review):
-        updated, accepted = review_flagged_bars_with_vlm(pages, score, VlmSettings())
-    assert accepted == 6
-    assert all(not bar.beats for bar in score.tracks[0].bars)
-    assert [len(b.beats) for b in updated.tracks[0].bars] == [4] * 6 + [0] * 2
 
 
 def test_replace_and_delete(tmp_path, monkeypatch):

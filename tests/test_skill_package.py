@@ -28,10 +28,14 @@ def test_bundle_files(bundled):
     core = {name for name in files if name.startswith("tabforge/")}
     assert {
         "tabforge/__main__.py",
-        "tabforge/api/app.py",
+        "tabforge/formats.py",
         "tabforge/recognition/pipeline.py",
         "tabforge/exporters/gp7_writer.py",
     } <= core
+    assert not any(
+        name.startswith(("tabforge/api/", "tabforge/static/")) for name in files
+    )
+    assert "tabforge/recognition/cancel.py" in files
     assert all(name.endswith(".py") for name in core)
     assert files - core == {
         "SKILL.md",
@@ -45,7 +49,9 @@ def test_bundle_files(bundled):
     ]["dependencies"]
     requirements = (bundled / "requirements.txt").read_text().splitlines()
     assert requirements == [
-        d.replace("opencv-python-headless", "opencv-python") for d in deps
+        d.replace("opencv-python-headless", "opencv-python")
+        for d in deps
+        if not d.startswith(("fastapi", "uvicorn", "python-multipart"))
     ]
     assert len([d for d in requirements if d.startswith("opencv-")]) == 1
 

@@ -651,7 +651,7 @@ def _events(
         if x < 1.2 * g and _missing_glyph(clean[y : y + h, x : x + w], g):
             clean[y : y + h, x : x + w] = 0
     clean = _remove_internal_stems(clean, g)
-    # 粗线覆盖字高的比例较大时，保留读数并交给用户或混合复核。
+    # 粗线覆盖字高的比例较大时，保留读数并标记为待核对。
     obscured = [
         np.mean(
             np.mean(
@@ -979,7 +979,7 @@ def recognize_raster_page(
     on_progress=None,
     cancel_event: Event | None = None,
 ) -> PageRecognitionResult:
-    from .vlm_client import check_cancelled
+    from .cancel import check_cancelled
 
     check_cancelled(cancel_event)
     result = _RasterResult()

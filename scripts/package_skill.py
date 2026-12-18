@@ -19,6 +19,7 @@ def package(output: Path, version: str) -> Path:
     requirements = "".join(
         dep.replace("opencv-python-headless", "opencv-python") + "\n"
         for dep in metadata["project"]["dependencies"]
+        if not dep.startswith(("fastapi", "uvicorn", "python-multipart"))
     )
     engine = (
         subprocess.check_output(
@@ -28,6 +29,7 @@ def package(output: Path, version: str) -> Path:
         .strip("\0")
         .split("\0")
     )
+    engine = [name for name in engine if not name.startswith("tabforge/api/")]
     if not {
         "tabforge/__main__.py",
         "tabforge/recognition/pipeline.py",

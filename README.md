@@ -1,6 +1,6 @@
 # TabForge 谱译 · 本地开源吉他谱识谱与导出工具
 
-TabForge 是一个面向中文吉他谱的本地开源识谱工具。支持上传**单张图片、多张截图（按顺序拼成同一首曲子）或 PDF**，自动在本地识别并在浏览器里对照原图试听微调，最后一键导出 **Guitar Pro（`.gp` / `.gp5`）** 与 **MusicXML（`.musicxml`）**。
+TabForge 在本地将吉他谱图片和 PDF 转成可编辑的曲谱。推荐[安装 Agent Skill](#用一个-zip-安装-agent-skill)，让 Agent 对照原图精修，再用 Guitar Pro 打开成品。也可以单独使用命令行，或在完整项目中启动本地网页试听和编辑。
 
 ## 主要特性
 
@@ -11,9 +11,9 @@ TabForge 是一个面向中文吉他谱的本地开源识谱工具。支持上�
 - **一期同时支持两类吉他谱**
   - **纯数字六线谱 / 指弹谱**：识别品位 `0–24`、节奏符杆/连杠/附点、击勾弦/滑音/推弦/揉弦/闷音等常用技巧。
   - **国内流行弹唱六线谱**：识别上方和弦名与和弦指法图、六线谱上的 `×` 拨弦记号与扫弦箭头、变调夹（Capo）以及下方中文歌词，并自动把 `×` 按当前和弦图换算为 Guitar Pro 里能正常发声的实际品位；遇到和弦图禁弹弦被标 `×` 时主动标黄提醒。
-- **全本地离线为主 + 通用多模态视觉模型可选增强**
-  - 默认纯 CPU 离线运行，无需显卡、不上传图片。
-  - 内置通用 OpenAI 兼容多模态接口配置（支持本机 **Ollama `/v1`**、通义千问 Qwen-VL、硅基流动、OpenAI 等），可选**仅复核低置信度/拍数异常小节（混合模式）**或**整页视觉识别**。
+- **本地识谱与 Agent 精修**
+  - 识谱、校验和文件导出在本机完成，TabForge 引擎不会向外部服务发送谱面，也无需配置模型密钥。
+  - 使用 Skill 时，由支持看图的 Agent 对照原图完成两轮校对。Agent 如何处理图片和数据取决于所用平台及其设置。
 - **原图对照快修与离线试听**
   - 内置离线 `alphaTab` 谱面渲染与吉他音色试听，无需安装 Node.js 或连接外网 CDN。
   - 逐小节展示原图切片与 6 弦矩阵编辑表，拍数异常标红、把握不准的数字标黄，改完实时刷新试听。
@@ -22,7 +22,7 @@ TabForge 是一个面向中文吉他谱的本地开源识谱工具。支持上�
   - **`.gp5`（Guitar Pro 5 / TuxGuitar）**：显式按 **GBK** 编码写出并做安全字符转换，修复同类工具丢中文或乱码问题。
   - **`.musicxml`（MusicXML 4.0）**：方便导入 MuseScore、Guitar Pro、Sibelius、Dorico 等打谱软件。
 
-## 快速开始
+## 完整项目快速开始
 
 ### Windows 一键启动
 
@@ -65,7 +65,7 @@ python -m tabforge convert tab.png -o song.musicxml
 
 ## 用一个 ZIP 安装 Agent Skill
 
-只想让 AI Agent 把吉他谱转成 GP 文件时，下载 [最新 Release](https://github.com/Haven-Lv/TabForge/releases/latest) 中的 **`tabforge-gp-v*.zip`** 即可。包内自带识谱引擎、导出器和校对说明，无需克隆仓库或启动网页服务，适用于支持标准 `SKILL.md` 的各类 Agent（如 Claude Code、Codex、Cursor、Antigravity 等）。访问私有 Release 需要仓库读取权限，也可直接使用本地 ZIP。
+只想让 AI Agent 把吉他谱转成 GP 文件时，下载 [最新 Release](https://github.com/Haven-Lv/TabForge/releases/latest) 中的 **`tabforge-gp-v*.zip`** 即可。包内自带识谱引擎、导出器和校对说明，不包含 Web 前端、服务端或 Web 服务依赖，无需克隆仓库，适用于支持标准 `SKILL.md` 的各类 Agent（如 Claude Code、Codex、Cursor、Antigravity 等）。访问私有 Release 需要仓库读取权限，也可直接使用本地 ZIP。
 
 ### 复制给 Agent 的安装指令
 
@@ -93,23 +93,18 @@ python -m tabforge convert tab.png -o song.musicxml
 
 ### 发布 Skill
 
-推送版本标签（例如 `v0.2.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
+推送版本标签（例如 `v0.3.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
 
 ```bash
-python scripts/package_skill.py v0.2.0
-python scripts/smoke_skill.py dist/tabforge-gp-v0.2.0.zip
+python scripts/package_skill.py v0.3.0
+python scripts/smoke_skill.py dist/tabforge-gp-v0.3.0.zip
 ```
-## 接入本地 Ollama 或通用视觉 API（可选）
-
-点击右上角「视觉模型配置」：
-
-- **本机 Ollama**：接口地址填 `http://127.0.0.1:11434/v1`，API Key 留空，模型填本机已拉取的视觉模型（如 `qwen2.5vl:7b`）。
-- **云端兼容 API**：填写服务商的 OpenAI 兼容 Base URL（含 `/v1`）、API Key 与支持图片输入的模型名，点击「测试连接」验证后即可使用「混合复核」或「整页识别」。
 
 ## 运行测试
 
 ```bash
-pytest -v
+python -m pip install -e ".[test]"
+python -m pytest -v
 ```
 
 ## 许可证

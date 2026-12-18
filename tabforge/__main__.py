@@ -1,9 +1,8 @@
-"""python -m tabforge 启动本地服务或批量转换乐谱。"""
+"""python -m tabforge 本地识谱和曲谱转换。"""
 
 import argparse
 from pathlib import Path
-from threading import Timer
-import webbrowser
+from importlib.util import find_spec
 
 
 def _extract(result, args):
@@ -27,7 +26,7 @@ def _extract(result, args):
 
 
 def _build(args):
-    from .api.app import EXPORTERS
+    from .formats import EXPORTERS
     from .models.ai_format import load_score_from_json, review_issues
 
     score = load_score_from_json(args.input)
@@ -80,9 +79,11 @@ def main():
     parser = argparse.ArgumentParser(
         prog="tabforge", description="TabForge 吉他谱识别与校对"
     )
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    server = None
+    if find_spec("tabforge.api") is not None:
+        from .api import server
+
+        server.configure(parser)
     commands = parser.add_subparsers(dest="command")
     convert = commands.add_parser("convert", help="按输入顺序合并转换")
     extract = commands.add_parser("extract", help="提取 AI 精修 JSON")
@@ -112,7 +113,7 @@ def main():
             parser.error(f"编译失败：{exc}")
         return
     if args.command in ("convert", "extract"):
-        from .api.app import EXPORTERS, EXTENSIONS
+        from .formats import EXPORTERS, EXTENSIONS
         from .recognition import recognize_documents
 
         fmt = args.output.suffix.lower().lstrip(".")
@@ -138,15 +139,9 @@ def main():
         print(f"已导出 {result.summary['bar_count']} 小节至 {args.output}")
         return
 
-    import uvicorn
-    from .api.app import app
-
-    if not args.no_browser:
-        host = f"[{args.host}]" if ":" in args.host else args.host
-        timer = Timer(1.0, webbrowser.open, args=(f"http://{host}:{args.port}",))
-        timer.daemon = True
-        timer.start()
-    uvicorn.run(app, host=args.host, port=args.port)
+    if server is None:
+        parser.error("请选择 extract、convert 或 build")
+    server.serve(args)
 
 
 if __name__ == "__main__":

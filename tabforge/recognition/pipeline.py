@@ -1,28 +1,19 @@
 """按上传顺序识别并拼接为一首曲子。"""
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-import re
 from threading import Event
 from time import monotonic
 
-import httpx
-
-from ..log_store import log_event
-from ..config import VlmSettings
 from ..exporters.validator import resolve_score as _resolve
-from ..models.score import BarWarning, ScoreDocument, ScoreMetadata, Track
-from .pdf_vector import extract_vector_pdf_page, _quantize, detect_style
+from ..log_store import log_event
+from ..models.score import ScoreDocument, ScoreMetadata, Track
+from .cancel import check_cancelled
+from .pdf_vector import _quantize, extract_vector_pdf_page
 from .preprocess import PageInput, load_inputs
-from .raster_pipeline import recognize_raster_page, _fit_duration
-from .vlm_client import (
-    RecognitionCancelled,
-    check_cancelled,
-    _failure_reason,
-    recognize_page_with_vlm,
-    review_flagged_bars_with_vlm,
-)
+from .raster_pipeline import _fit_duration, recognize_raster_page
 
 
 @dataclass
@@ -63,10 +54,7 @@ def recognize_documents(
     files: list[Path | tuple[str, bytes]],
     *,
     tab_style: str = "auto",
-    vlm_settings: VlmSettings | None = None,
     dpi: int = 220,
-    vlm_client: httpx.Client | None = None,
-    vlm_transport: httpx.BaseTransport | None = None,
     on_progress=None,
     cancel_event: Event | None = None,
 ) -> RecognitionOutput:
@@ -76,7 +64,6 @@ def recognize_documents(
     def report(stage, label, current, total, progress):
         nonlocal percent
         check_cancelled(cancel_event)
-        # 整页模型失败后回退 CPU 时，进度不能倒退。
         percent = max(percent, int(progress))
         line = log_event(label)
         if on_progress:
@@ -92,8 +79,7 @@ def recognize_documents(
             )
         check_cancelled(cancel_event)
 
-    mode = vlm_settings.mode if vlm_settings and vlm_settings.enabled else "local"
-    report("load", f"开始识谱，模式 {mode}，载入与预处理", 0, len(files), 0)
+    report("load", "开始本地识谱，载入与预处理", 0, len(files), 0)
     pages = []
     for i, file in enumerate(files, 1):
         check_cancelled(cancel_event)
@@ -108,13 +94,7 @@ def recognize_documents(
             len(files),
             8 * i / len(files),
         )
-    options = dict(
-        tab_style=tab_style,
-        client=vlm_client,
-        transport=vlm_transport,
-        cancel_event=cancel_event,
-    )
-    span = 42 if mode == "hybrid" else 84
+    span = 84
     score = ScoreDocument(page_count=len(pages))
     metadata = {}
     capo = None
@@ -124,8 +104,7 @@ def recognize_documents(
     for i, page in enumerate(pages):
         check_cancelled(cancel_event)
         page_label = f"第 {i+1}/{len(pages)} 页"
-        local = "矢量 PDF" if page.source_type == "pdf_vector" else "本地 CPU"
-        engine = "视觉模型（按行最多 3 路并发）" if mode == "full" else local
+        engine = "矢量 PDF" if page.source_type == "pdf_vector" else "本地 CPU"
         start = 8 + span * i / len(pages)
         report("recognize", f"{page_label}，{engine}", i, len(pages), start)
 
@@ -138,40 +117,14 @@ def recognize_documents(
                 8 + span * (i + done / total) / len(pages),
             )
 
-        result = None
-        if mode == "full":
-            try:
-                result = recognize_page_with_vlm(
-                    page, vlm_settings, on_progress=row_progress, **options
-                )
-                if not any(b.beats for b in result.bars):
-                    raise ValueError("空白识别结果")
-                engines.add("vlm_full")
-            except RecognitionCancelled:
-                raise
-            except Exception as exc:
-                check_cancelled(cancel_event)
-                engine = local
-                log_event(
-                    f"{page_label} 视觉识别失败，回退 {local}，{_failure_reason(exc, vlm_settings)}",
-                    "WARNING",
-                )
-                result = None
-                score.warnings.append(
-                    BarWarning(
-                        code="VLM_FALLBACK",
-                        message=f"第 {page.page_index+1} 页视觉识别失败（{_failure_reason(exc, vlm_settings)}），已回退本地引擎",
-                    )
-                )
-        if result is None:
-            if page.source_type == "pdf_vector":
-                result = extract_vector_pdf_page(page, tab_style)
-                engines.add("vector_pdf")
-            else:
-                result = recognize_raster_page(
-                    page, tab_style, on_progress=row_progress, cancel_event=cancel_event
-                )
-                engines.add("cpu")
+        if page.source_type == "pdf_vector":
+            result = extract_vector_pdf_page(page, tab_style)
+            engines.add("vector_pdf")
+        else:
+            result = recognize_raster_page(
+                page, tab_style, on_progress=row_progress, cancel_event=cancel_event
+            )
+            engines.add("cpu")
         rows = len({bar.system_index for bar in result.bars})
         report(
             "recognize",
@@ -239,33 +192,9 @@ def recognize_documents(
     metadata["tab_style"] = tab_style_detected
     score.metadata = ScoreMetadata(**metadata)
     score.recognition_engine = "+".join(sorted(engines)) or "cpu"
-    reviewed = 0
-    if mode == "hybrid":
-        score = _resolve(score, tab_style)
-        report("review", "视觉模型复核异常小节（最多 3 路并发）", 0, 0, 50)
-
-        def review_progress(done, total, label):
-            report("review", label, done, total, 50 + 42 * done / total)
-
-        score.recognition_engine += "+vlm_hybrid"
-        try:
-            score, reviewed = review_flagged_bars_with_vlm(
-                pages, score, vlm_settings, on_progress=review_progress, **options
-            )
-        except RecognitionCancelled:
-            raise
-        except Exception as exc:
-            log_event(f"复核失败，{_failure_reason(exc, vlm_settings)}", "WARNING")
-            score.warnings.append(
-                BarWarning(
-                    code="VLM_REVIEW_FAILED", message="视觉复核失败，保留本地识别结果"
-                )
-            )
     report("validate", "汇总和弦与校验乐谱", 0, 1, 92)
     score = _resolve(score, tab_style)
     bars = score.tracks[0].bars
-    if reviewed and tab_style == "auto":
-        score.metadata.tab_style = detect_style(bars, "auto")
     warnings = score.warnings + [w for bar in bars for w in bar.warnings]
     report(
         "complete",
@@ -283,6 +212,5 @@ def recognize_documents(
             recognition_engine=score.recognition_engine,
             tab_style=score.metadata.tab_style,
             warning_count=sum(w.severity != "info" for w in warnings),
-            vlm_reviewed_bars=reviewed,
         ),
     )

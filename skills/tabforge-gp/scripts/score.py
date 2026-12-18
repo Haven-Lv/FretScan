@@ -93,7 +93,7 @@ def environment(root):
             str(python),
             "-I",
             "-c",
-            "import cv2, guitarpro, pymupdf, rapidocr_onnxruntime, fastapi, scipy, httpx",
+            "import cv2, guitarpro, pymupdf, rapidocr_onnxruntime, pydantic",
         ],
         check=True,
         env=env,
@@ -325,7 +325,7 @@ def main():
             [
                 python,
                 "-c",
-                "from tabforge.api.app import EXPORTERS; from tabforge.recognition.raster_pipeline import _get_ocr; "
+                "from tabforge.formats import EXPORTERS; from tabforge.recognition.raster_pipeline import _get_ocr; "
                 "assert 'gp' in EXPORTERS and _get_ocr() is not None, 'OCR initialization failed'",
             ],
             cwd=root,

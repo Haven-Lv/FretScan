@@ -37,6 +37,21 @@ def smoke(archive):
             encoding="utf-8",
         )
         run("check", str(draft))
+        python = (
+            skill
+            / ".venv"
+            / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        )
+        subprocess.run(
+            [
+                python,
+                "-c",
+                "import importlib.util as u; assert all(u.find_spec(m) is None for m in ('fastapi','uvicorn','tabforge.api'))",
+            ],
+            env=env,
+            cwd=skill,
+            check=True,
+        )
         marker = skill / ".venv/.tabforge-ready"
         before = marker.stat().st_mtime_ns
         env["PIP_NO_INDEX"] = "1"

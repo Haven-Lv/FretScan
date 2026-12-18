@@ -1,33 +1,17 @@
-"""应用运行配置与通用多模态视觉接口设置持久化。"""
+"""本地应用运行配置。"""
 
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
-from pydantic import BaseModel, Field
-
-
-class VlmSettings(BaseModel):
-    """通用 OpenAI 兼容多模态视觉接口配置（同时兼容 Ollama /v1、Qwen-VL、硅基流动、OpenAI 等）。"""
-
-    enabled: bool = False
-    base_url: str = "http://127.0.0.1:11434/v1"
-    api_key: str = ""
-    model: str = "qwen2.5vl:7b"
-    mode: str = Field(
-        default="hybrid",
-        description="识别协作模式：hybrid（仅复核低置信度/异常小节）或 full（整页视觉识别）",
-    )
-    timeout_sec: float = 120.0
-    max_tokens: int = 16384
+from pydantic import BaseModel
 
 
 class AppSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
     data_dir: str = ".tabforge_data"
-    vlm: VlmSettings = Field(default_factory=VlmSettings)
 
 
 def get_project_root() -> Path:

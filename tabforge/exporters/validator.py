@@ -97,7 +97,6 @@ def resolve_score(score: ScoreDocument, tab_style: str = "auto") -> ScoreDocumen
         for index, bar in enumerate(track.bars):
             bar.index = index
             for beat in bar.beats:
-                # 整页 VLM 与局部复核均可能已用旧和弦库生成过扫弦。
                 if beat.strum != "none":
                     beat.notes[:] = [
                         n for n in beat.notes if n.edited or n.source_symbol != "strum"

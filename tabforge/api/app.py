@@ -23,18 +23,13 @@ from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
 from .. import __version__, config
-from ..config import AppSettings, VlmSettings
-from ..exporters import (
-    export_gp5_bytes,
-    export_gp7_bytes,
-    export_musicxml_bytes,
-)
+from ..config import AppSettings
+from ..formats import EXPORTERS, EXTENSIONS
 from ..log_store import log_event, read_recent_logs, session_logs
 from ..exporters.validator import resolve_score
 from ..models.ai_format import load_score_from_json, score_to_ai_json
 from ..models.score import (
     Bar,
-    BarWarning,
     Beat,
     ScoreDocument,
     ScoreMetadata,
@@ -43,23 +38,14 @@ from ..models.score import (
     Track,
 )
 from ..recognition import (
-    PageInput,
     RecognitionCancelled,
     recognize_documents,
-    review_flagged_bars_with_vlm,
-    test_vlm_connection,
 )
 from ..recognition.preprocess import crop_source_box, encode_png_bytes
 from ..recognition.raster_pipeline import _get_ocr
-from ..recognition.vlm_client import check_cancelled
+from ..recognition.cancel import check_cancelled
 
 STATIC = Path(__file__).resolve().parents[1] / "static"
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".pdf"}
-EXPORTERS = {
-    "gp": export_gp7_bytes,
-    "gp5": export_gp5_bytes,
-    "musicxml": export_musicxml_bytes,
-}
 
 
 class FileOrder(BaseModel):
@@ -68,9 +54,7 @@ class FileOrder(BaseModel):
 
 class RecognizeRequest(BaseModel):
     tab_style: Literal["auto", "numeric", "pop_strum", "mixed"] = "auto"
-    engine_mode: Literal["cpu", "vlm_hybrid", "vlm_full"] = "cpu"
     dpi: int = Field(220, gt=0)
-    vlm_override: VlmSettings | None = None
 
 
 def _write(path: Path, content: bytes):
@@ -159,9 +143,6 @@ def _persist_score(root, manifest, score):
         recognition_engine=score.recognition_engine,
         tab_style=score.metadata.tab_style,
         warning_count=sum(w.severity != "info" for w in warnings),
-        vlm_reviewed_bars=sum(
-            any(w.code == "VLM_REVIEWED" for w in b.warnings) for b in bars
-        ),
     )
     _write(root / "score.json", score.model_dump_json(indent=2).encode())
     _save_manifest(root, manifest)
@@ -400,13 +381,6 @@ def create_app() -> FastAPI:
     def update_settings(settings: AppSettings):
         return config.save_settings(settings)
 
-    @api.post("/api/vlm/test")
-    def test_connection(settings: VlmSettings):
-        try:
-            return test_vlm_connection(settings)
-        except Exception:
-            return dict(ok=False, message="连接失败，请检查模型地址与配置", models=[])
-
     def read_upload(file):
         try:
             return load_score_from_json(file.file.read())
@@ -490,13 +464,6 @@ def create_app() -> FastAPI:
                     fields.update(stage="save", stage_label="准备保存乐谱", percent=95)
                 job.state.update(fields)
 
-        vlm = req.vlm_override or config.load_settings().vlm
-        vlm = vlm.model_copy(
-            update=dict(
-                enabled=req.engine_mode != "cpu",
-                mode="full" if req.engine_mode == "vlm_full" else "hybrid",
-            )
-        )
         inputs = []
         for entry in manifest["files"]:
             check_cancelled(event)
@@ -508,7 +475,6 @@ def create_app() -> FastAPI:
                     inputs,
                     tab_style=req.tab_style,
                     dpi=req.dpi,
-                    vlm_settings=vlm,
                     **callbacks,
                 )
         except RecognitionCancelled:
@@ -661,60 +627,6 @@ def create_app() -> FastAPI:
     def save_score(session_id: str, score: ScoreDocument):
         root, manifest = _session(session_id)
         return _save_score(root, manifest, score)
-
-    @api.post("/api/sessions/{session_id}/bars/{bar_index}/vlm-review")
-    def review(session_id: str, bar_index: int, settings: VlmSettings | None = None):
-        root, manifest = _session(session_id)
-        score = _score(root)
-        box, image = _bar_image(root, manifest, score, bar_index)
-        page = PageInput(
-            **manifest["pages"][box.page],
-            image_bgr=image,
-            gray_clean=cv2.cvtColor(image, cv2.COLOR_BGR2GRAY),
-        )
-        # 保留前文和弦，但只让选定小节进入模型候选列表。
-        trial = score.model_copy(deep=True)
-        for track in trial.tracks:
-            for bar in track.bars:
-                bar.warnings.clear()
-        trial.tracks[0].bars[bar_index].warnings.append(
-            BarWarning(code="LOW_CONFIDENCE", message="手动复核")
-        )
-        vlm = (settings or config.load_settings().vlm).model_copy(
-            update={"enabled": True, "mode": "hybrid"}
-        )
-        try:
-            updated, accepted = review_flagged_bars_with_vlm(
-                [page], trial, vlm, tab_style=score.metadata.tab_style, max_bars=1
-            )
-        except Exception as exc:
-            raise HTTPException(400, "复核失败，请检查视觉模型配置与原图") from exc
-        if accepted:
-            target = score.tracks[0].bars[bar_index]
-            target.beats = updated.tracks[0].bars[bar_index].beats
-            target.warnings = [
-                w
-                for w in target.warnings
-                if not w.beat_id
-                and w.code
-                not in {"UNKNOWN_CHORD", "MUTED_STRING_PLUCK", "VLM_REVIEWED"}
-            ]
-            target.warnings.append(
-                BarWarning(
-                    code="VLM_REVIEWED",
-                    severity="info",
-                    message="已采用视觉模型复核结果",
-                )
-            )
-            score.chords.update(updated.chords)
-        message = (
-            "已采用复核结果" if accepted else "未获得更可靠的复核结果，已保留原小节"
-        )
-        return dict(
-            reviewed=bool(accepted),
-            message=message,
-            **_save_score(root, manifest, score),
-        )
 
     @api.get("/api/sessions/{session_id}/pages/{page_index}")
     def page(session_id: str, page_index: int):

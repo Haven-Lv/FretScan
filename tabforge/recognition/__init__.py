@@ -1,15 +1,10 @@
-"""TabForge 页面载入、识谱与视觉模型复核。"""
+"""TabForge 本地识谱。"""
 
 from .pdf_vector import PageRecognitionResult, extract_vector_pdf_page
 from .pipeline import RecognitionOutput, recognize_documents
 from .preprocess import PageInput, load_inputs
 from .raster_pipeline import recognize_raster_page
-from .vlm_client import (
-    RecognitionCancelled,
-    recognize_page_with_vlm,
-    review_flagged_bars_with_vlm,
-    test_vlm_connection,
-)
+from .cancel import RecognitionCancelled
 
 __all__ = [
     "RecognitionCancelled",
@@ -20,7 +15,4 @@ __all__ = [
     "recognize_documents",
     "recognize_raster_page",
     "extract_vector_pdf_page",
-    "recognize_page_with_vlm",
-    "review_flagged_bars_with_vlm",
-    "test_vlm_connection",
 ]

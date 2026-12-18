@@ -4,7 +4,6 @@ import pytest
 
 from tabforge.recognition import raster_pipeline as r
 from tabforge.recognition.pdf_vector import parse_metadata_from_lines
-from tabforge.recognition.vlm_client import _beat
 from tabforge.models.chords import (
     infer_chord_name_from_diagram,
     resolve_score_pop_chords,
@@ -116,43 +115,18 @@ def test_simplified(shape, name):
 
 
 def test_per_beat_shapes_and_techniques():
+    from tabforge.models.ai_format import _parse_beat
+
     beats = [
-        _beat({"frets": f, "notes": [[3, 2, "h"], [1, 5, "s"]]}, False)
+        _parse_beat({"chord": "C", "frets": f, "n": [[3, 2, "h"], [1, 5, "s"]]})
         for f in [[None, 3, 0, 0, 1, 0], [0, 3, 0, 0, 0, 3]]
     ]
     doc = ScoreDocument(tracks=[Track(bars=[Bar(index=0, beats=beats)])])
     resolve_score_pop_chords(doc)
     assert [b.chord for b in beats] == ["C", "C"]
     assert [b.chord_diagram.frets[-1] for b in beats] == [0, 3]
-    assert all(b.chord_diagram.source == "diagram" for b in beats)
     assert beats[0].notes[0].technique.hammer_on
     assert beats[0].notes[1].technique.slide == "shift"
-
-
-def test_vlm_split_windows_and_bar_trim(monkeypatch):
-    from tabforge.recognition import vlm_client as v
-    from tabforge.recognition.preprocess import PageInput
-
-    gray = np.full((500, 1200), 255, np.uint8)
-    page = PageInput(
-        0, "test", "image", 1200, 500, cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), gray
-    )
-    rows = [(tuple(range(150, 240, 15)), x, x + 450, 15) for x in (75, 650)]
-    monkeypatch.setattr(r, "_detect_systems", lambda _: (255 - gray, rows))
-    sizes = {}
-
-    def vision(image, *args, row):
-        sizes[row] = image.shape[:2]
-        return {"bars": [{"beats": [{"duration": 1, "notes": [[2, 1]]}]}]}
-
-    monkeypatch.setattr(v, "_vision", vision)
-    monkeypatch.setattr(v, "log_event", lambda *args: None)
-    result = v.recognize_page_with_vlm(page, v.VlmSettings())
-    assert sizes[0][0] > sizes[1][0]
-    assert all(510 <= w <= 512 for _, w in sizes.values())
-    for bar in result.bars:
-        box = bar.source_slice
-        assert (box.y + box.h) * 500 == pytest.approx(261)
 
 
 def test_weak_template_rejected(monkeypatch):

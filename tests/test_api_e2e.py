@@ -71,7 +71,7 @@ def test_api_full_lifecycle(tmp_path: Path, monkeypatch):
     reordered = client.put(f"/api/sessions/{s2}/files/order", json={"file_ids": [fids[1], fids[0]]})
     assert [f["file_id"] for f in reordered.json()["files"]] == [fids[1], fids[0]]
 
-    rec = client.post(f"/api/sessions/{s2}/recognize", json={"tab_style": "auto", "engine_mode": "cpu"})
+    rec = client.post(f"/api/sessions/{s2}/recognize", json={"tab_style": "auto"})
     assert rec.status_code == 200
     assert rec.json()["summary"]["bar_count"] == 4
 
