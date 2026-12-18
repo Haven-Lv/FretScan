@@ -38,7 +38,7 @@ flowchart LR
 
 ### 1. 安装 `tabforge-gp`
 
-任选以下一种方式（私有仓库需先具备 GitHub 读取权限）：
+任选以下一种方式：
 
 **方式 A：直接让 Agent 按文档安装**
 
