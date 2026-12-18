@@ -85,13 +85,19 @@ python -m tabforge convert tab.png -o song.musicxml
 
 需要浏览器编辑器、试听或开发环境时，请使用上方的完整项目安装方式。
 
+### 成品和临时文件
+
+默认只交付第一张原图或 PDF 所在目录下的 `TabForge导出/曲名.gp`。重名时生成 `曲名 (2).gp`，保留已有版本。没有曲名时，单页用文件名，多图用第一张图所在的文件夹名。可以指定其他输出路径，也可按需导出 GP5 或 MusicXML。
+
+识别和校对稿放在 `~/.tabforge/temp/`，日志放在 `~/.tabforge/logs/`。每次开始新的默认识别任务时清理超过 7 天未使用的自动任务，失败稿也可在保留期内继续修订。首次识别后，可在 `~/.tabforge/config.json` 中调整 `retention_days`，设为 0 即关闭清理。手动指定的 `--work` 目录不参与清理。
+
 ### 发布 Skill
 
-推送版本标签（例如 `v0.1.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
+推送版本标签（例如 `v0.2.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
 
 ```bash
-python scripts/package_skill.py v0.1.0
-python scripts/smoke_skill.py dist/tabforge-gp-v0.1.0.zip
+python scripts/package_skill.py v0.2.0
+python scripts/smoke_skill.py dist/tabforge-gp-v0.2.0.zip
 ```
 ## 接入本地 Ollama 或通用视觉 API（可选）
 

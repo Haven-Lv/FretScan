@@ -1,0 +1,114 @@
+import json
+import os
+import time
+import sys
+import subprocess
+from pathlib import Path
+import importlib.util
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/tabforge-gp/scripts/score.py"
+
+
+@pytest.fixture
+def score(tmp_path):
+    spec = importlib.util.spec_from_file_location("score", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.HOME = tmp_path / ".tabforge"
+    return module
+
+
+def test_job_export(score, tmp_path):
+    folder = tmp_path / "图谱"
+    folder.mkdir()
+    source = folder / "曲谱.png"
+    source.touch()
+    work = score.new_work([source], None)
+    assert work.parent == score.HOME / "temp"
+    assert score.retention() == 7
+    draft = work / "review.tab.json"
+    assert score.default_output(draft, {}) == folder / "TabForge导出/曲谱.gp"
+    data = {
+        "metadata": {"title": "成都"},
+        "bars": [{"meter": "4/4", "beats": [{"d": "1", "n": [[1, 0]]}]}],
+    }
+    draft.write_text(json.dumps(data))
+
+    def export(*args, success=True):
+        result = subprocess.run(
+            [sys.executable, SCRIPT, "export", draft, *args],
+            cwd=tmp_path,
+            env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path)),
+            capture_output=True,
+        )
+        assert (result.returncode == 0) == success, result.stderr
+
+    export()
+    out = folder / "TabForge导出"
+    first = out / "成都.gp"
+    assert first.read_bytes().startswith(b"PK")
+    first.write_bytes(b"original")
+    export()
+    assert first.read_bytes() == b"original"
+    assert {f.name for f in out.iterdir()} == {"成都.gp", "成都 (2).gp"}
+    assert set(folder.iterdir()) == {source, out}
+    export("--format", "gp5")
+    export("--format", "musicxml")
+    assert (out / "成都.gp5").is_file() and (out / "成都.musicxml").is_file()
+    chosen = tmp_path / "custom.gp"
+    export(chosen)
+    export(chosen, success=False)
+    assert chosen.is_file()
+    data["bars"][0]["beats"][0]["d"] = "4"
+    draft.write_text(json.dumps(data))
+    export(success=False)
+    assert draft.exists() and not (out / "成都 (3).gp").exists()
+
+
+def test_cleanup_scope_and_retention(score, tmp_path):
+    old = time.time() - 8 * 86400
+    inputs = [tmp_path / "图谱" / "1.png", tmp_path / "图谱" / "2.png"]
+    jobs = [score.new_work(inputs, None) for _ in range(5)]
+    expired, recent, extra, manual, unmarked = jobs
+    assert score.default_output(recent / "review.tab.json", {}).name == "图谱.gp"
+    for job in jobs:
+        (job / "pages").mkdir()
+        (job / "pages/page_1.png").touch()
+        (job / "review.tab.json").touch()
+    (extra / "保留.gp").touch()
+    (unmarked / score.JOB).unlink()
+    (manual / score.JOB).write_text('{"managed": null}')
+    for job in jobs:
+        for f in [*job.rglob("*"), job]:
+            os.utime(f, (old, old))
+    (recent / "review.tab.json").touch()
+    config = score.HOME / "config.json"
+    config.write_text('{"retention_days":0}')
+    score.new_work(inputs, None)
+    assert expired.exists()
+    config.write_text('{"retention_days":7}')
+    score.new_work(inputs, None)
+    assert not expired.exists()
+    assert all(j.exists() for j in jobs[1:])
+    assert (extra / "保留.gp").exists()
+    assert score.new_work(inputs, tmp_path / "custom") == tmp_path / "custom"
+
+
+def test_names_and_links(score, tmp_path):
+    assert score.safe_name("CON") == "_CON"
+    assert score.safe_name("三/四:五?") == "三_四_五_"
+    job = score.new_work([tmp_path / "song.pdf"], None)
+    actual = tmp_path / "precious"
+    actual.mkdir()
+    (actual / "page_1.png").touch()
+    try:
+        (job / "pages").symlink_to(actual, target_is_directory=True)
+    except OSError:
+        return
+    old = time.time() - 9 * 86400
+    for f in (job / score.JOB, job, actual / "page_1.png", actual):
+        os.utime(f, (old, old))
+    score.cleanup(7)
+    assert (actual / "page_1.png").is_file()

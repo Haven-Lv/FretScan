@@ -41,7 +41,13 @@ def smoke(archive):
         before = marker.stat().st_mtime_ns
         env["PIP_NO_INDEX"] = "1"
         run("setup")
-        run("export", str(draft), str(base / "test.gp"))
+        run("export", str(draft))
+        run("export", str(draft))
+        if {f.name for f in (base / "TabForge导出").iterdir()} != {
+            "test.gp",
+            "test (2).gp",
+        }:
+            raise RuntimeError("Incorrect default export layout")
         if before != marker.stat().st_mtime_ns:
             raise RuntimeError("Unexpected reinstall on second run")
 
