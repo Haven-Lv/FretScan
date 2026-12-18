@@ -1,0 +1,33 @@
+name: Package TabForge Skill
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-skill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Package skill
+        run: |
+          mkdir -p dist
+          test -f skills/tabforge-gp/SKILL.md
+          cd skills
+          zip -r "../dist/tabforge-gp-${GITHUB_REF_NAME}.zip" tabforge-gp
+
+      - name: Create GitHub Release and upload skill
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/tabforge-gp-${GITHUB_REF_NAME}.zip" \
+            --title "TabForge Skill $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag
