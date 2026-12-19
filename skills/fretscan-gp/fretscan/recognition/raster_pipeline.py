@@ -107,15 +107,17 @@ def _components(ink):
 
 def _detect_systems(gray: np.ndarray):
     width = gray.shape[1]
-    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    t_otsu, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     local = cv2.adaptiveThreshold(
         gray,
         255,
         cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV,
         max(3, width // 32 | 1),
-        9,
+        11,
     )
+    # 局部阈值补全暗角细线，同时阻止浅灰水印像素进入前景。
+    local &= (gray < min(215, int(t_otsu) + 22)).astype(np.uint8) * 255
     ink = cv2.bitwise_or(otsu, local)
     # 桥接音符与穿弦符杆造成的小断点，同时要求长连续横线并校验填充率，彻底排除成排和弦图网格。
     joined = cv2.morphologyEx(
@@ -240,7 +242,7 @@ def _line_groups(lines, height, partial=False, required=None):
 def _remove_staff_lines(ink_strip, rel_ys, g):
     clean = ink_strip.copy()
     horizontal = _open(ink_strip, w=max(5, int(0.45 * g)) | 1)
-    d = max(2, int(0.14 * g))
+    d = max(2, round(0.16 * g))
     kernel = np.ones((1, 2 * (d // 2) + 1), np.uint8)
     for y in rel_ys:
         keep = np.zeros(clean.shape[1], bool)
@@ -420,18 +422,9 @@ def _detect_chord_diagrams(ink_strip, g, gray=None):
     for x, y, w, h, _ in _components(v | hmask):
         if not (1.6 * g <= w <= 6.5 * g and 1.4 * g <= h <= 6.5 * g):
             continue
-        xs = _grid_axis(v[y : y + h, x : x + w], 0)
         ys = _grid_axis(hmask[y : y + h, x : x + w], 1)
-        if not 4 <= len(xs) <= 6 or len(ys) < 3:
+        if len(ys) < 3:
             continue
-        # 水印有时擦掉内弦。仅在两侧边框完整且剩余弦均对齐时补线。
-        if len(xs) < 6 and xs[-1] - xs[0] >= 0.86 * w:
-            expected = np.linspace(xs[0], xs[-1], 6)
-            if all(min(abs(expected - col)) < 0.04 * w for col in xs):
-                xs = np.rint(expected).astype(int)
-        if len(xs) < 5 or np.std(np.diff(xs)) > 0.2 * np.mean(np.diff(xs)):
-            continue
-        dx = np.mean(np.diff(xs))
         # 从底边往上取连续等距品线，排除一排空弦圈。
         while len(ys) > 3 and (
             len(ys) > 5
@@ -446,30 +439,58 @@ def _detect_chord_diagrams(ink_strip, g, gray=None):
             if h - ys[-1] < 0.75 * dy:
                 continue
             ys = np.append(ys, round(ys[-1] + dy))
+        # 仅在品格纵向上下界内投影弦线，避免紧贴琴枕上方的和弦文字稀释垂直投影。
+        grid_v = v[y + ys[0] : min(y + h, y + ys[-1] + 1), x : x + w]
+        xs = _grid_axis(grid_v, 0)
+        if not 4 <= len(xs) <= 6:
+            continue
+        # 水印有时擦掉内弦。仅在两侧边框完整且剩余弦均对齐时补线。
+        if len(xs) < 6 and xs[-1] - xs[0] >= 0.86 * w:
+            expected = np.linspace(xs[0], xs[-1], 6)
+            if all(min(abs(expected - col)) < 0.04 * w for col in xs):
+                xs = np.rint(expected).astype(int)
+        if len(xs) < 5 or np.std(np.diff(xs)) > 0.2 * np.mean(np.diff(xs)):
+            continue
+        dx = np.mean(np.diff(xs))
         nut = y + ys[0]
-        mark_top = max(0, nut - round(1.5 * dx))
+        mark_top = max(0, nut - round(1.25 * dx))
         frets = [0] * 6
+        radius = round(0.46 * dx)
+        # 在完整横条上做连通域检测，避免把跨列印刷的和弦名字母切片后误判为禁弹叉。
+        m_left = max(0, x - radius)
+        m_right = min(ink_strip.shape[1], x + w + radius)
+        marker_band = ink_strip[mark_top : max(0, nut - 1), m_left:m_right]
+        for a, b, mw, mh, _ in _components(marker_band):
+            if not (
+                0.24 * dx < mh <= 0.92 * dx
+                and 0.24 * dx < mw <= 0.92 * dx
+                and 0.62 <= mw / mh <= 1.50
+            ):
+                continue
+            symbol = marker_band[b : b + mh, a : a + mw]
+            if _x_cross_score(symbol) <= 0.76:
+                continue
+            mcx = m_left + a + mw / 2
+            nearest_i = min(range(len(xs)), key=lambda idx: abs((x + xs[idx]) - mcx))
+            if abs((x + xs[nearest_i]) - mcx) <= 0.35 * dx:
+                frets[nearest_i] = None
+        bg = float(gray[y : y + h, x : x + w].max())
         for i, col in enumerate(xs):
             cx = x + col
-            radius = round(0.46 * dx)
-            marker = ink_strip[
-                mark_top : max(0, nut - 1), max(0, cx - radius) : cx + radius + 1
-            ]
-            for a, b, mw, mh, _ in _components(marker):
-                if 0.22 * dx < mh <= 1.35 * dx and 0.22 * dx < mw <= 1.1 * dx:
-                    symbol = marker[b : b + mh, a : a + mw]
-                    if _x_cross_score(symbol) > 0.76:
-                        frets[i] = None
             for fret, (a, b) in enumerate(zip(ys, ys[1:]), 1):
                 mid = y + (a + b) // 2
                 d = max(1, round(0.18 * min(dx, b - a)))
                 dot = gray[mid - d : mid + d + 1, max(0, cx - radius) : cx + radius + 1]
                 if not dot.size:
                     continue
-                bg = float(gray[y : y + h, x : x + w].max())
+                cell = gray[
+                    max(0, y + a + 2) : max(y + a + 3, y + b - 1),
+                    max(0, cx - round(dx)) : min(gray.shape[1], cx + round(dx) + 1),
+                ]
+                local_bg = float(np.percentile(cell, 85)) if cell.size else bg
                 widths = np.count_nonzero(dot < bg * 0.58, axis=1)
-                # 半透明水印下圆点变浅，但仍比网格线宽。
-                faded = np.count_nonzero(dot < bg * 0.82, axis=1)
+                # 半透明水印下用单元格局部对比度判断圆点，防止整格浅灰水印被误当黑点。
+                faded = np.count_nonzero(dot < local_bg * 0.70, axis=1)
                 if np.median(widths) >= max(3, round(0.36 * dx)) or np.median(
                     faded
                 ) >= max(5, round(0.58 * dx)):
@@ -568,8 +589,12 @@ def _wing_direction(crop, g):
     六线谱上箭头朝上（尖端在顶部）表示从粗弦扫向细弦的下扫（down），
     箭头朝下（尖端在底部）表示从细弦扫向粗弦的上扫（up）。
     """
-    center = crop.shape[1] // 2
-    span = round(0.85 * g)
+    col_counts = np.count_nonzero(crop, axis=0)
+    if not col_counts.any():
+        return None
+    peak_cols = np.flatnonzero(col_counts >= 0.9 * col_counts.max())
+    center = float(np.median(peak_cols))
+    span = min(len(crop), round(0.85 * g))
     for direction, tip in (("up", crop[::-1]), ("down", crop)):
         rows, cols = np.nonzero(tip[:span])
         left = np.zeros(span)
@@ -577,12 +602,12 @@ def _wing_direction(crop, g):
         np.maximum.at(left, rows, center - cols)
         np.maximum.at(right, rows, cols - center)
         widths = np.minimum(left, right)
-        peak = int(widths.argmax())
+        peak = int(len(widths) - 1 - widths[::-1].argmax())
         if (
-            peak >= 0.24 * g
-            and widths[peak] >= 0.26 * g
-            and widths[peak] - widths[: max(1, peak // 3)].mean() >= 0.13 * g
-            and np.count_nonzero(widths[: peak + 1] >= 0.14 * g) >= 0.12 * g
+            peak >= 0.16 * g
+            and widths[peak] >= 0.22 * g
+            and widths[peak] - widths[: max(1, peak // 3)].mean() >= 0.10 * g
+            and np.count_nonzero(widths[: peak + 1] >= 0.12 * g) >= 0.06 * g
         ):
             return direction
     return None
@@ -598,6 +623,7 @@ def _remove_internal_stems(clean, g):
     d = max(2, round(0.16 * g))
     padded = np.pad(clean, ((0, 0), (d, d)))
     erase = (vertical > 0) & (padded[:, : -2 * d] == 0) & (padded[:, 2 * d :] == 0)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(clean)
     for x, y, w, h, _ in _components(vertical):
         if h < 1.25 * g and not (y + h >= len(clean) - 2 and h >= 0.85 * g):
             erase[y : y + h, x : x + w] = False
@@ -610,18 +636,29 @@ def _remove_internal_stems(clean, g):
                 | band[:, x + w + d : x + w + 2 * d].any(axis=1)
             )
             erase[y : y + h, x : x + w] |= bare[:, None]
-        if h < 1.75 * g:
-            continue
+        # 优先在所属独立连通域上检测箭翼，避免矩形列裁剪带入下方符杆而破坏下指箭头判定。
+        lbl = int(labels[y + h // 2, x + w // 2])
+        if lbl > 0:
+            cx0, cy0, cw, ch, _ = stats[lbl]
+            if (
+                ch >= 1.55 * g
+                and cw <= 1.45 * g
+                and _wing_direction(clean[cy0 : cy0 + ch, cx0 : cx0 + cw], g)
+            ):
+                erase[y : y + h, x : x + w] = False
+                continue
         cx = x + w // 2
         radius = min(round(0.65 * g), cx, clean.shape[1] - cx - 1)
         column = clean[:, cx - radius : cx + radius + 1]
-        # 符杆可能从叉的中心开始，检查完整端点，避免把半个叉当成箭翼。
+        # 符杆可能从叉的中心开始，先向两端扩展至完整符号高度，再做箭翼判定，避免误删 2~3 弦短扫弦箭头。
         top, bottom = y, y + h
-        while top > max(0, y - round(0.5 * g)) and column[top - 1].any():
+        while top > max(0, y - round(0.65 * g)) and column[top - 1].any():
             top -= 1
-        while bottom < min(len(clean), y + h + round(0.5 * g)) and column[bottom].any():
+        while (
+            bottom < min(len(clean), y + h + round(0.65 * g)) and column[bottom].any()
+        ):
             bottom += 1
-        if _wing_direction(column[top:bottom], g):
+        if bottom - top >= 1.55 * g and _wing_direction(column[top:bottom], g):
             erase[y : y + h, x : x + w] = False
     result = clean.copy()
     result[erase] = 0
@@ -656,16 +693,15 @@ def _events(
         if x < 1.2 * g and _missing_glyph(clean[y : y + h, x : x + w], g):
             clean[y : y + h, x : x + w] = 0
     clean = _remove_internal_stems(clean, g)
-    # 粗线覆盖字高的比例较大时，保留读数并标记为待核对。
+    # 仅在弦线实际厚度占弦距比例过高（>= 28%）时才标记为遮挡待核对，避免误伤清晰印刷谱的正常弦线。
+    win = max(2, round(0.28 * g))
     obscured = [
-        np.mean(
-            np.mean(
-                strip[max(0, y - a - round(0.16 * g)) : y - a + round(0.16 * g) + 1]
-                > 0,
-                axis=1,
+        float(
+            np.count_nonzero(
+                np.mean(strip[max(0, y - a - win) : y - a + win + 1] > 0, axis=1) > 0.5
             )
-            > 0.5
         )
+        / max(1.0, g)
         for y in ys
     ]
     events, modifiers = [], []
@@ -682,14 +718,32 @@ def _events(
             events.append((cx, None, direction))
             arrow_boxes.append((x, y, x + w, y + h))
             continue
-        if h >= 1.75 * g and h >= 1.6 * w:
+        if h >= 1.55 * g and h >= 1.6 * w:
             direction = _wing_direction(crop, g)
             if direction:
                 events.append((cx, None, direction))
                 arrow_boxes.append((x, y, x + w, y + h))
                 continue
         candidates.append((x, y, w, h, area, cx))
+    # 过滤贯穿多条弦的竖向点状虚线（如国内弹唱谱的切分换和弦虚线），避免被误识为一列假数字。
+    small_dots = [
+        (x + w / 2, y + h / 2)
+        for x, y, w, h, area, _ in candidates
+        if w <= 0.48 * g and h <= 0.48 * g and area >= 0.45 * w * h
+    ]
+    dotted_cols: list[float] = []
+    for dx_c, _ in small_dots:
+        if any(abs(dx_c - col) <= 0.28 * g for col in dotted_cols):
+            continue
+        col_ys = [dy_c for ux, dy_c in small_dots if abs(ux - dx_c) <= 0.28 * g]
+        if len(col_ys) >= 4 and max(col_ys) - min(col_ys) >= 2.2 * g:
+            dotted_cols.append(dx_c)
     for x, y, w, h, area, cx in candidates:
+        rel_cx = x + w / 2
+        if dotted_cols and w <= 0.55 * g and h <= 0.55 * g and any(
+            abs(rel_cx - col) <= 0.30 * g for col in dotted_cols
+        ):
+            continue
         # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块），避免被误识为品位数字或揉弦。
         rel_cx = x + w / 2
         if any(
@@ -750,7 +804,7 @@ def _events(
                 token, conf = _symbol(clean[y:b, x:r])
             cx = start + (x + r) / 2
             if token == "x" or token.isdecimal():
-                if obscured[s - 1] > 0.4:
+                if obscured[s - 1] >= 0.28:
                     conf = min(conf, 0.65)
                 note = TabNote(
                     string=s,
@@ -882,6 +936,31 @@ def _rhythm(bar, xs, end, ink, bottom, g, votes=None):
         known[i] = DurationValue(
             base=4 << max(depths[i], min(count, 2)), dots=int(dotted)
         )
+    # 兼容孤立四分扫弦在六弦下方只有较短符杆（0.45g~0.85g）的写法，避免首拍四分音符漏判。
+    if any(i not in known and not depths[i] for i in range(len(xs))):
+        short_band = band[: round(1.35 * g)]
+        short_stems = _open(short_band, h=max(4, round(0.45 * g)))
+        for i, x in enumerate(xs):
+            if i in known or depths[i]:
+                continue
+            x0 = max(0, round(x - 0.42 * g))
+            region = short_stems[:, x0 : round(x + 0.42 * g)]
+            if not region.any():
+                continue
+            comps = [
+                (cx0, cy0, cw, ch)
+                for cx0, cy0, cw, ch, _ in _components(region)
+                if cw <= 0.32 * g and cy0 <= 0.65 * g and cy0 + ch >= 0.65 * g
+            ]
+            if not comps:
+                continue
+            cx0, cy0, cw, ch = max(comps, key=lambda item: item[3])
+            sx = x0 + cx0 + cw // 2
+            dotted = any(
+                0.16 * g < dx - sx < 0.75 * g and dy <= cy0 + ch + 0.3 * g
+                for dx, dy in dots
+            )
+            known[i] = DurationValue(base=4, dots=int(dotted))
     vote = _meter_vote(links)
     if (
         vote

@@ -25,6 +25,7 @@ def package(output: Path, version: str) -> Path:
         "scripts/score.py",
         "requirements.txt",
         "docs/AI_REFINE.md",
+        "docs/SCHEMA.md",
         "fretscan/__main__.py",
         "fretscan/recognition/pipeline.py",
         "fretscan/exporters/gp7_writer.py",

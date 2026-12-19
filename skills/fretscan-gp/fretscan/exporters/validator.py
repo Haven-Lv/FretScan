@@ -32,8 +32,29 @@ def _fmt(value: Fraction) -> str:
     )
 
 
+_ANON_CHORD_RE = re.compile(r"Chord\d+")
+
+
+def _fmt_dur(d: DurationValue) -> str:
+    text = str(d.base) + "." * d.dots
+    if (d.tuplet_num, d.tuplet_den) != (1, 1):
+        text += (
+            "/3"
+            if (d.tuplet_num, d.tuplet_den) == (3, 2)
+            else f"/{d.tuplet_num}:{d.tuplet_den}"
+        )
+    return text
+
+
 def validate_score(score: ScoreDocument) -> ScoreDocument:
+    score.warnings[:] = [
+        w
+        for w in score.warnings
+        if w.code not in {"ANON_CHORD", "EXCESSIVE_LEADING_REST"}
+    ]
+    bar_flagged_anon: set[str] = set()
     for track in score.tracks:
+        leading_rest_bars = 0
         for bar in track.bars:
             bar.warnings[:] = [
                 w
@@ -44,20 +65,56 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     "LOW_CONFIDENCE",
                     "INVALID_STRING",
                     "INVALID_FRET",
+                    "ANON_CHORD",
+                    "REST_CONFLICT",
                 }
             ]
             expected, actual = bar.expected_quarter_beats(), bar.actual_quarter_beats()
             label = f"第 {bar.index+1} 小节"
             if not bar.is_anacrusis and actual != expected:
+                diff = actual - expected
+                delta = f"多 {_fmt(diff)} 拍" if diff > 0 else f"少 {_fmt(-diff)} 拍"
+                seq = ", ".join(_fmt_dur(b.duration) for b in bar.beats) or "空"
                 bar.warnings.append(
                     BarWarning(
                         code="BEAT_MISMATCH",
-                        message=f"{label}总时值为 {_fmt(actual)} 拍，与 {bar.time_numerator}/{bar.time_denominator} 拍（{_fmt(expected)} 拍）不符",
+                        message=(
+                            f"{label}总时值为 {_fmt(actual)} 拍（{delta}），"
+                            f"与 {bar.time_numerator}/{bar.time_denominator} 拍"
+                            f"（{_fmt(expected)} 拍）不符；当前拍列: [{seq}]"
+                        ),
                     )
                 )
+            if (
+                len(bar.beats) >= 2
+                and bar.beats[0].is_rest
+                and any(not b.is_rest for b in bar.beats[1:])
+            ):
+                leading_rest_bars += 1
             low = []
             count = 0
+            anon_seen: set[str] = set()
             for beat in bar.beats:
+                if beat.chord and _ANON_CHORD_RE.fullmatch(beat.chord):
+                    bar_flagged_anon.add(beat.chord)
+                    if beat.chord not in anon_seen:
+                        anon_seen.add(beat.chord)
+                        bar.warnings.append(
+                            BarWarning(
+                                code="ANON_CHORD",
+                                message=f"{label}存在未替换的占位和弦 {beat.chord}，请对照原图改为实际和弦名",
+                                beat_id=beat.id,
+                            )
+                        )
+                if beat.is_rest and (beat.notes or beat.strum != "none"):
+                    bar.warnings.append(
+                        BarWarning(
+                            code="REST_CONFLICT",
+                            severity="error",
+                            message=f"{label}存在休止符与音符或扫弦同时生效的拍位，请保留其一",
+                            beat_id=beat.id,
+                        )
+                    )
                 nlow = sum(n.confidence < 0.72 for n in beat.notes)
                 if beat.confidence < 0.72 or nlow:
                     low.append(beat.id)
@@ -89,6 +146,29 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                         beat_id=low[0],
                     )
                 )
+        total_bars = len(track.bars)
+        if total_bars >= 8 and leading_rest_bars * 5 >= total_bars * 3:
+            score.warnings.append(
+                BarWarning(
+                    code="EXCESSIVE_LEADING_REST",
+                    message=(
+                        f"音轨「{track.name}」有 {leading_rest_bars}/{total_bars} 个小节"
+                        f"以休止符开头，疑似把第 1 拍扫弦或跨小节延音误写成了休止符，请对照原图核对"
+                    ),
+                )
+            )
+    leftover_anon = sorted(
+        name
+        for name in score.chords
+        if _ANON_CHORD_RE.fullmatch(name) and name not in bar_flagged_anon
+    )
+    if leftover_anon:
+        score.warnings.append(
+            BarWarning(
+                code="ANON_CHORD",
+                message=f"顶层 chords 仍残留未清理的占位和弦：{', '.join(leftover_anon)}",
+            )
+        )
     return score
 
 

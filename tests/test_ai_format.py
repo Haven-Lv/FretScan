@@ -10,6 +10,7 @@ from fretscan.formats import EXPORTERS
 from fretscan.models.ai_format import (
     ai_dict_to_score,
     load_score_from_json,
+    review_issues,
     score_to_ai_dict,
     score_to_ai_json,
 )
@@ -209,3 +210,56 @@ def test_arpeggio_with_explicit_fingering():
     r._merge_leading_arpeggio(bar, xs, 20)
     assert xs == [28] and len(bar.beats) == 1
     assert bar.beats[0].strum == "arpeggio_up" and len(bar.beats[0].notes) == 3
+
+
+def test_validator_delta_and_guardrail_warnings():
+    # BEAT_MISMATCH 应输出精确差值与当前拍列，同时拦截占位和弦与休止符冲突。
+    score = ai_dict_to_score(
+        {
+            "chords": {"G": "320003", "Chord1": "320003"},
+            "bars": [
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4", "rest": True, "strum": "down"},
+                        {"d": "4", "chord": "G", "strum": "down"},
+                        {"d": "4", "strum": "up"},
+                    ],
+                }
+            ],
+        }
+    )
+    issues = review_issues(score)
+    codes = {i["code"] for i in issues}
+    assert {"BEAT_MISMATCH", "REST_CONFLICT", "ANON_CHORD"} <= codes
+    mismatch = next(i for i in issues if i["code"] == "BEAT_MISMATCH")
+    assert "少 1 拍" in mismatch["message"] and "当前拍列: [4, 4, 4]" in mismatch["message"]
+
+    # 超过 60% 小节以休止符开头（>= 8 小节）时触发 EXCESSIVE_LEADING_REST，正常偶发休止不触发。
+    bad_bars = [
+        {
+            "meter": "4/4",
+            "beats": [
+                {"d": "8", "rest": True},
+                {"d": "8", "chord": "G", "strum": "down"},
+                {"d": "2", "strum": "down"},
+                {"d": "4", "strum": "up"},
+            ],
+        }
+        for _ in range(8)
+    ]
+    bad_codes = {i["code"] for i in review_issues(ai_dict_to_score({"bars": bad_bars}))}
+    assert "EXCESSIVE_LEADING_REST" in bad_codes
+
+    ok_bars = [
+        {
+            "meter": "4/4",
+            "beats": [
+                {"d": "4", "rest": True} if idx == 0 else {"d": "4", "chord": "G", "strum": "down"},
+                {"d": "4", "chord": "G", "strum": "down"},
+                {"d": "2", "strum": "up"},
+            ],
+        }
+        for idx in range(8)
+    ]
+    assert review_issues(ai_dict_to_score({"bars": ok_bars})) == []

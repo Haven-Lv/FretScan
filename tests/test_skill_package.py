@@ -42,6 +42,7 @@ def test_bundle_files(bundled):
         "scripts/score.py",
         "agents/openai.yaml",
         "docs/AI_REFINE.md",
+        "docs/SCHEMA.md",
         "requirements.txt",
     }
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf8"))[

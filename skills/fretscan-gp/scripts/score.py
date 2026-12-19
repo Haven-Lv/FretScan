@@ -202,28 +202,38 @@ def cleanup(days):
             if not isinstance(info, dict) or info.get("managed") != job.name:
                 continue
             entries = list(job.iterdir())
+            allowed_dirs = {"pages", "systems"}
             if any(
                 linked(f)
-                or f.name not in {JOB, "raw.tab.json", "review.tab.json", "pages"}
-                or (f.is_dir() if f.name != "pages" else not f.is_dir())
+                or f.name not in {JOB, "raw.tab.json", "review.tab.json", *allowed_dirs}
+                or (f.is_dir() if f.name not in allowed_dirs else not f.is_dir())
                 for f in entries
             ):
                 continue
             pages = job / "pages"
-            files = list(pages.iterdir()) if pages.is_dir() else []
+            systems = job / "systems"
+            page_files = list(pages.iterdir()) if pages.is_dir() else []
+            system_files = list(systems.iterdir()) if systems.is_dir() else []
             if any(
                 linked(f)
                 or not f.is_file()
                 or not re.fullmatch(r"page_\d+\.png", f.name)
-                for f in files
+                for f in page_files
+            ) or any(
+                linked(f)
+                or not f.is_file()
+                or not re.fullmatch(r"p\d+_r\d+\.png", f.name)
+                for f in system_files
             ):
                 continue
+            files = [*page_files, *system_files]
             if any(f.stat().st_mtime >= cutoff for f in [job, *entries, *files]):
                 continue
             for file in files:
                 file.unlink()
-            if pages.is_dir():
-                pages.rmdir()
+            for folder in (pages, systems):
+                if folder.is_dir():
+                    folder.rmdir()
             for file in (job / "raw.tab.json", job / "review.tab.json", marker):
                 file.unlink(missing_ok=True)
             job.rmdir()
@@ -295,6 +305,260 @@ def publish(product, output, numbered):
         return dest
 
 
+def format_ai_json(data):
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    return re.sub(
+        r'\{\n + "d": [^{}]*?\n +\}',
+        lambda m: json.dumps(json.loads(m[0]), ensure_ascii=False),
+        text,
+    )
+
+
+def parse_bar_range(spec, total):
+    match = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", spec)
+    if not match:
+        raise SystemExit(f"无效的小节范围：{spec}（请使用如 1-15 或 5）")
+    start = int(match[1])
+    end = int(match[2] or match[1])
+    if not (1 <= start <= end <= total):
+        raise SystemExit(f"小节范围 {start}-{end} 超出当前总小节数 1-{total}")
+    return start, end
+
+
+def cmd_slice(draft, page, bars_spec):
+    data = json.loads(draft.read_text(encoding="utf-8-sig"))
+    bars = data.get("bars", [])
+    if page is None and not bars_spec:
+        print(
+            json.dumps(
+                {
+                    "total_bars": len(bars),
+                    "metadata": data.get("metadata", {}),
+                    "chords": data.get("chords", {}),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    if page is not None:
+        picked = [
+            (i, bar)
+            for i, bar in enumerate(bars, 1)
+            if bar.get("page") == page
+        ]
+        if not picked:
+            raise SystemExit(f"未找到第 {page} 页对应的小节")
+    else:
+        start, end = parse_bar_range(bars_spec, len(bars))
+        picked = [(i, bars[i - 1]) for i in range(start, end + 1)]
+    selected_nos = [i for i, _ in picked]
+    selected_set = set(selected_nos)
+    out = {
+        "total_bars": len(bars),
+        "selected_range": f"{selected_nos[0]}-{selected_nos[-1]}",
+        "metadata": data.get("metadata", {}),
+        "chords": data.get("chords", {}),
+        "bars": [dict(bar, bar=i) for i, bar in picked],
+    }
+    issues = [
+        item for item in data.get("review_issues", []) if item.get("bar") in selected_set
+    ]
+    if issues:
+        out["snapshot_issues"] = issues
+    print(format_ai_json(out))
+
+
+def cmd_patch(draft, patch_source, python, root, env):
+    raw_patch = (
+        sys.stdin.read()
+        if patch_source == "-"
+        else Path(patch_source).read_text(encoding="utf-8-sig")
+    )
+    try:
+        patch = json.loads(raw_patch)
+    except ValueError as exc:
+        raise SystemExit(f"补丁 JSON 解析失败：{exc}")
+    if not isinstance(patch, dict):
+        raise SystemExit("补丁必须是 JSON 对象")
+    if "replace_bars" in patch and "update_bars" in patch:
+        raise SystemExit("单次 patch 不能同时使用 replace_bars 和 update_bars")
+
+    data = json.loads(draft.read_text(encoding="utf-8-sig"))
+    bars = list(data.get("bars", []))
+    touched_bars = set()
+    summary_parts = []
+
+    if "metadata" in patch:
+        if not isinstance(patch["metadata"], dict):
+            raise SystemExit("patch.metadata 必须是对象")
+        data.setdefault("metadata", {}).update(patch["metadata"])
+        summary_parts.append("metadata")
+
+    if "chords" in patch:
+        if not isinstance(patch["chords"], dict):
+            raise SystemExit("patch.chords 必须是对象")
+        chords = data.setdefault("chords", {})
+        for name, shape in patch["chords"].items():
+            if shape is None:
+                chords.pop(name, None)
+            else:
+                chords[name] = shape
+        summary_parts.append("chords")
+
+    if "replace_bars" in patch:
+        spec = patch["replace_bars"]
+        if not isinstance(spec, dict) or not isinstance(spec.get("bars"), list):
+            raise SystemExit("replace_bars 必须包含 bars 列表")
+        new_bars = [dict(b) for b in spec["bars"]]
+        if "page" in spec:
+            page_no = int(spec["page"])
+            idxs = [i for i, b in enumerate(bars, 1) if b.get("page") == page_no]
+            if not idxs:
+                raise SystemExit(f"未找到第 {page_no} 页对应的小节")
+            start, end = idxs[0], idxs[-1]
+            for b in new_bars:
+                b.setdefault("page", page_no)
+        elif "from" in spec and "to" in spec:
+            start, end = int(spec["from"]), int(spec["to"])
+            if not (1 <= start <= end <= len(bars)):
+                raise SystemExit(
+                    f"replace_bars 范围 {start}-{end} 超出当前 1-{len(bars)}"
+                )
+        else:
+            raise SystemExit("replace_bars 须提供 page 或 from/to")
+        bars[start - 1 : end] = new_bars
+        if new_bars:
+            touched_bars.update(range(start, start + len(new_bars)))
+            summary_parts.append(f"第 {start}-{start + len(new_bars) - 1} 小节")
+        else:
+            summary_parts.append(f"删除原第 {start}-{end} 小节")
+
+    if "update_bars" in patch:
+        items = patch["update_bars"]
+        if not isinstance(items, list):
+            raise SystemExit("update_bars 必须是列表")
+        for item in items:
+            if not isinstance(item, dict) or "bar" not in item:
+                raise SystemExit("update_bars 每项必须包含 1-based 的 bar 字段")
+            bar_no = int(item["bar"])
+            if not 1 <= bar_no <= len(bars):
+                raise SystemExit(f"小节号 {bar_no} 超出当前范围 1-{len(bars)}")
+            updated = dict(item)
+            old = bars[bar_no - 1]
+            for hint in ("page", "row"):
+                if hint not in updated and hint in old:
+                    updated[hint] = old[hint]
+            bars[bar_no - 1] = updated
+            touched_bars.add(bar_no)
+        summary_parts.append(
+            "第 " + ",".join(str(n) for n in sorted(touched_bars)) + " 小节"
+        )
+
+    for idx, bar in enumerate(bars, 1):
+        bar["bar"] = idx
+    data["bars"] = bars
+    formatted = format_ai_json(data)
+
+    # 先用引擎验证结构合法性并计算实时告警，通过解析后再原子落盘。
+    with TemporaryDirectory() as temp:
+        candidate = Path(temp) / "candidate.tab.json"
+        candidate.write_text(formatted, encoding="utf-8")
+        probe = (
+            "import json, sys; "
+            "from fretscan.models.ai_format import load_score_from_json, review_issues; "
+            "s = load_score_from_json(sys.argv[1]); "
+            "print(json.dumps({'bars': len(s.tracks[0].bars), 'issues': review_issues(s)}, ensure_ascii=False))"
+        )
+        res = subprocess.run(
+            [python, "-c", probe, str(candidate)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip()
+            raise SystemExit(f"补丁校验失败，未修改原稿：\n{err}")
+        report = json.loads(res.stdout)
+
+    tmp = draft.with_name(f".{draft.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(formatted, encoding="utf-8")
+        tmp.replace(draft)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    issues = report["issues"]
+    local_issues = [
+        i
+        for i in issues
+        if i["bar"] is None or (touched_bars and i["bar"] in touched_bars)
+    ]
+    what = "、".join(summary_parts) or "无改动"
+    print(
+        f"已更新 {what}（全谱共 {report['bars']} 小节）；"
+        f"本次涉及告警 {len(local_issues)} 条，全谱剩余告警 {len(issues)} 条"
+    )
+    for issue in local_issues:
+        loc = f"第 {issue['bar']} 小节" if issue["bar"] else "全谱"
+        print(f"  {loc} {issue['code']} {issue['message']}")
+
+
+def print_extract_index(work, raw):
+    pages_dir = work / "pages"
+    systems_dir = work / "systems"
+    page_count = (
+        sum(1 for f in pages_dir.iterdir() if re.fullmatch(r"page_\d+\.png", f.name))
+        if pages_dir.is_dir()
+        else 0
+    )
+    system_count = (
+        sum(1 for f in systems_dir.iterdir() if re.fullmatch(r"p\d+_r\d+\.png", f.name))
+        if systems_dir.is_dir()
+        else 0
+    )
+    print(f"页图目录 {pages_dir}（共 {page_count} 页）")
+    print(f"行图目录 {systems_dir}（共 {system_count} 行）")
+    try:
+        data = json.loads(raw.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    issues_by_bar = {}
+    for issue in data.get("review_issues", []):
+        bar_no = issue.get("bar")
+        if bar_no is not None:
+            issues_by_bar[bar_no] = issues_by_bar.get(bar_no, 0) + 1
+    rows = {}
+    for idx, bar in enumerate(data.get("bars", []), 1):
+        bar_no = bar.get("bar", idx)
+        key = (bar.get("page"), bar.get("row"))
+        rows.setdefault(key, []).append(bar_no)
+    if not rows:
+        return
+    print("页行索引：")
+    for (page, row), bar_nos in rows.items():
+        if len(bar_nos) == 1:
+            span = f"第 {bar_nos[0]} 小节"
+        elif bar_nos == list(range(bar_nos[0], bar_nos[-1] + 1)):
+            span = f"第 {bar_nos[0]}-{bar_nos[-1]} 小节"
+        else:
+            span = "第 " + ",".join(str(n) for n in bar_nos) + " 小节"
+        issue_count = sum(issues_by_bar.get(n, 0) for n in bar_nos)
+        if page is not None and row is not None:
+            img_name = f"p{page}_r{row}.png"
+            img_label = (
+                f"systems/{img_name}"
+                if (systems_dir / img_name).is_file()
+                else f"pages/page_{page}.png"
+            )
+            print(f"  P{page} R{row} | {img_label} | {span} | 告警 {issue_count} 条")
+        else:
+            print(f"  未定位 | {span} | 告警 {issue_count} 条")
+
+
 def verify(path, score):
     with zipfile.ZipFile(path) as archive:
         if archive.testzip() is not None:
@@ -324,6 +588,14 @@ def main():
     )
     check = actions.add_parser("check")
     check.add_argument("draft", type=Path)
+    slc = actions.add_parser("slice", help="按页或小节范围局部读取精修稿")
+    slc.add_argument("draft", type=Path)
+    slc_group = slc.add_mutually_exclusive_group()
+    slc_group.add_argument("--page", type=int, help="只读取指定页码（1-based）的小节")
+    slc_group.add_argument("--bars", help="只读取指定小节范围，如 1-15 或 5")
+    ptc = actions.add_parser("patch", help="局部更新精修稿并校验本次涉及小节")
+    ptc.add_argument("draft", type=Path)
+    ptc.add_argument("patch_file", help="补丁 JSON 文件路径，或传 - 从标准输入读取")
     export = actions.add_parser("export")
     export.add_argument("draft", type=Path)
     export.add_argument(
@@ -380,9 +652,23 @@ def main():
         work = new_work(inputs, args.work)
         print(f"工作目录 {work}", flush=True)
         raw = work / "raw.tab.json"
-        run("extract", *inputs, "-o", raw, "--pages-dir", work / "pages")
+        run(
+            "extract",
+            *inputs,
+            "-o",
+            raw,
+            "--pages-dir",
+            work / "pages",
+            "--systems-dir",
+            work / "systems",
+        )
         shutil.copyfile(raw, work / "review.tab.json")
+        print_extract_index(work, raw)
         print(work / "review.tab.json")
+        return
+    if args.action == "slice":
+        draft = args.draft.resolve(strict=True)
+        cmd_slice(draft, args.page, args.bars)
         return
     draft = args.draft.resolve(strict=True)
     marker = draft.parent / JOB
@@ -392,6 +678,9 @@ def main():
         and draft.name in {"review.tab.json", "raw.tab.json"}
     ):
         marker.touch()
+    if args.action == "patch":
+        cmd_patch(draft, args.patch_file, python, root, env)
+        return
     run("build", draft, "--check", "--strict")
     if args.action == "check":
         return

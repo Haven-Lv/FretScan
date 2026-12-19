@@ -85,6 +85,8 @@ def test_cleanup_scope_and_retention(score, tmp_path):
     for job in jobs:
         (job / "pages").mkdir()
         (job / "pages/page_1.png").touch()
+        (job / "systems").mkdir()
+        (job / "systems/p1_r1.png").touch()
         (job / "review.tab.json").touch()
     (extra / "保留.gp").touch()
     (unmarked / score.JOB).unlink()
@@ -121,3 +123,106 @@ def test_names_and_links(score, tmp_path):
         os.utime(f, (old, old))
     score.cleanup(7)
     assert (actual / "page_1.png").is_file()
+
+
+def test_slice_and_patch(score, tmp_path):
+    draft = tmp_path / "review.tab.json"
+    initial = {
+        "format": "fretscan-ai-v1",
+        "metadata": {"title": "测试", "tempo": 100},
+        "chords": {"G": "320003", "Chord1": "300x30"},
+        "bars": [
+            {
+                "bar": 1,
+                "page": 1,
+                "row": 1,
+                "meter": "4/4",
+                "beats": [{"d": "1", "chord": "G", "strum": "down"}],
+            },
+            {
+                "bar": 2,
+                "page": 1,
+                "row": 1,
+                "meter": "4/4",
+                "beats": [{"d": "2", "chord": "Chord1", "strum": "down"}],
+            },
+            {
+                "bar": 3,
+                "page": 2,
+                "row": 1,
+                "meter": "4/4",
+                "beats": [{"d": "1", "chord": "G", "strum": "down"}],
+            },
+        ],
+    }
+    draft.write_text(json.dumps(initial, ensure_ascii=False), encoding="utf-8")
+
+    def run_score(*args, stdin_text=None):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys;sys.path.insert(0,sys.argv.pop(1));import score;"
+                "score.environment=lambda root: sys.executable;score.main()",
+                str(SCRIPT.parent),
+                *args,
+            ],
+            input=stdin_text,
+            cwd=tmp_path,
+            env=dict(
+                os.environ,
+                PYTHONUTF8="1",
+                HOME=str(tmp_path),
+                USERPROFILE=str(tmp_path),
+            ),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    slc = run_score("slice", str(draft), "--page", "1")
+    assert slc.returncode == 0, slc.stderr
+    sliced = json.loads(slc.stdout)
+    assert sliced["selected_range"] == "1-2" and len(sliced["bars"]) == 2
+
+    # 非法补丁失败时必须回滚，不得损坏原稿。
+    before = draft.read_text(encoding="utf-8")
+    bad = run_score(
+        "patch",
+        str(draft),
+        "-",
+        stdin_text=json.dumps(
+            {"update_bars": [{"bar": 2, "beats": [{"d": "bad", "strum": "down"}]}]}
+        ),
+    )
+    assert bad.returncode != 0
+    assert draft.read_text(encoding="utf-8") == before
+
+    # 按页替换支持增删小节自动重排编号，并清理占位和弦。
+    ok = run_score(
+        "patch",
+        str(draft),
+        "-",
+        stdin_text=json.dumps(
+            {
+                "metadata": {"tempo": 72},
+                "chords": {"Chord1": None},
+                "replace_bars": {
+                    "page": 1,
+                    "bars": [
+                        {
+                            "row": 1,
+                            "meter": "4/4",
+                            "beats": [{"d": "1", "chord": "G", "strum": "down"}],
+                        }
+                    ],
+                },
+            },
+            ensure_ascii=False,
+        ),
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "全谱剩余告警 0 条" in ok.stdout
+    after = json.loads(draft.read_text(encoding="utf-8"))
+    assert len(after["bars"]) == 2 and [b["bar"] for b in after["bars"]] == [1, 2]
+    assert after["metadata"]["tempo"] == 72 and "Chord1" not in after["chords"]
