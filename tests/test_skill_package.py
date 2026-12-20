@@ -103,3 +103,32 @@ def test_bootstrap_retry_and_reuse(bundled, monkeypatch):
     broken = True
     assert mod.environment(bundled) == python
     assert len(installs) == 4
+
+
+def test_release_notes_from_changelog_and_fallback(tmp_path):
+    from scripts.release_notes import build_release_notes, extract_changelog_section
+
+    sample = (
+        "# 更新日志\n\n"
+        "## v0.9.0 (2026-12-21)\n\n"
+        "### 新特性\n- 支持双轨\n\n"
+        "---\n\n"
+        "## v0.8.1 (2026-12-20)\n\n"
+        "### 问题修复\n- 修复乱码\n"
+    )
+    assert extract_changelog_section(sample, "v0.9.0") == "### 新特性\n- 支持双轨"
+    assert extract_changelog_section(sample, "v0.8.1") == "### 问题修复\n- 修复乱码"
+    assert extract_changelog_section(sample, "v0.7.0") is None
+
+    # 命中仓库真实 CHANGELOG.md 时输出对应版本正文与对比链接
+    real_notes = build_release_notes("v0.8.1", repo="Haven-Lv/FretScan")
+    assert "修复 Windows / 终端中文乱码" in real_notes
+    assert "compare/v0.8.0...v0.8.1" in real_notes
+
+    # 缺失条目时自动回退到 git log，不会输出空白正文
+    empty_changelog = tmp_path / "CHANGELOG.md"
+    empty_changelog.write_text("# 更新日志\n", encoding="utf-8")
+    fallback = build_release_notes(
+        "v0.8.1", changelog_path=empty_changelog, repo="Haven-Lv/FretScan"
+    )
+    assert "### " in fallback and "compare/v0.8.0...v0.8.1" in fallback

@@ -15,6 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -23,10 +24,15 @@ jobs:
         run: |
           python scripts/package_skill.py "$GITHUB_REF_NAME"
           python scripts/smoke_skill.py "dist/fretscan-gp-${GITHUB_REF_NAME}.zip"
+          python scripts/release_notes.py "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output "dist/release-notes.md"
       - uses: actions/upload-artifact@v4
         with:
           name: tested-skill
-          path: dist/fretscan-gp-*.zip
+          path: |
+            dist/fretscan-gp-*.zip
+            dist/release-notes.md
           if-no-files-found: error
           retention-days: 1
 
@@ -48,4 +54,5 @@ jobs:
             "dist/fretscan-gp-${GITHUB_REF_NAME}.zip" \
             --repo "$GITHUB_REPOSITORY" \
             --title "FretScan Skill $GITHUB_REF_NAME" \
-            --generate-notes --verify-tag
+            --notes-file "dist/release-notes.md" \
+            --verify-tag
