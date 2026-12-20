@@ -60,11 +60,11 @@ python -m fretscan convert tab.png -o song.musicxml
 
 ### 发布 Skill
 
-推送版本标签（例如 `v0.8.0`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
+推送版本标签（例如 `v0.8.1`）后，GitHub Actions 会在仓库外解压 ZIP、安装依赖、自检 OCR 并试导出 GP。全部通过后才发布同一个 ZIP。维护者也可在 Git 仓库根目录运行以下命令验证。
 
 ```bash
-python scripts/package_skill.py v0.8.0
-python scripts/smoke_skill.py dist/fretscan-gp-v0.8.0.zip
+python scripts/package_skill.py v0.8.1
+python scripts/smoke_skill.py dist/fretscan-gp-v0.8.1.zip
 ```
 
 ## 运行测试

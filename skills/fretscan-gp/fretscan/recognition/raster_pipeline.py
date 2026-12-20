@@ -9,7 +9,11 @@ import unicodedata
 import cv2
 import numpy as np
 
-from ..models.chords import infer_chord_name_from_diagram, normalize_chord_name
+from ..models.chords import (
+    get_chord_diagram,
+    infer_chord_name_from_diagram,
+    normalize_chord_name,
+)
 from ..models.score import (
     Bar,
     BarWarning,
@@ -498,32 +502,57 @@ def _detect_chord_diagrams(ink_strip, g, gray=None):
         yield (x, mark_top, x + w, y + h), frets
 
 
+def _normalize_diagram_bass_mutes(name, frets):
+    """国内吉他谱和弦图常省略顶部禁弹叉 ×，对已知标准和弦补回未按的低音禁弹弦。"""
+    if len(frets) != 6:
+        return frets
+    ref = get_chord_diagram(name)
+    if ref is None or ref.base_fret != 1 or len(ref.frets) != 6:
+        return frets
+    matches = sum(a == b for a, b in zip(frets[2:], ref.frets[2:]))
+    if ref.frets[1] is not None and frets[1] == ref.frets[1]:
+        matches += 1
+    if matches < 3:
+        return frets
+    patched = list(frets)
+    for i in (0, 1):
+        if patched[i] == 0 and ref.frets[i] is None:
+            patched[i] = None
+    return patched
+
+
 def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None):
     names = []
+    ocr_boxes = []
     for x, y, r, b, word in _text(gray):
+        ocr_boxes.append((x, y, r, b))
         if is_section_label(word):
             if sections is not None:
                 sections.append((x0 + (x + r) / 2, word.strip()))
             continue
         tokens = list(re.finditer(r"\S+", word))
         if name := normalize_chord_name(word):
-            names.append(((x + r) / 2, (y + b) / 2, name))
+            names.append((x, r, (x + r) / 2, (y + b) / 2, name))
         elif len(tokens) > 1:
             for t in tokens:
                 if name := normalize_chord_name(t[0]):
-                    names.append(
-                        (
-                            x + (r - x) * (t.start() + t.end()) / (2 * len(word)),
-                            (y + b) / 2,
-                            name,
-                        )
-                    )
-    # 检测头常漏掉独立的 C、G 等单字母。
+                    tx0 = x + (r - x) * t.start() / len(word)
+                    tx1 = x + (r - x) * t.end() / len(word)
+                    names.append((tx0, tx1, (tx0 + tx1) / 2, (y + b) / 2, name))
+    # 检测头常漏掉独立的 C、G 等单字母；按完整文字框排重，避免把 Cadd9/A7sus4/1=G 的单个字母拆成幽灵和弦。
     for x, y, w, h, _ in _components(ink):
         if not (0.54 * g < h < 1.9 * g and 0.25 * g < w < 1.65 * g):
             continue
         cx, cy = x + w / 2, y + h / 2
-        if any(abs(cx - a) < 1.25 * g and abs(cy - b) < g for a, b, _ in names):
+        if any(
+            xl - 0.5 * g <= cx <= xr + 0.5 * g and abs(cy - b) < g
+            for xl, xr, _, b, _ in names
+        ):
+            continue
+        if any(
+            bx0 - 0.3 * g <= cx <= bx1 + 0.3 * g and by0 - 0.3 * g <= cy <= by1 + 0.3 * g
+            for bx0, by0, bx1, by1 in ocr_boxes
+        ):
             continue
         raw, confidence = _read(ink[y : y + h, x : x + w])
         if (
@@ -531,30 +560,44 @@ def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None):
             and raw[:1].isupper()
             and (name := normalize_chord_name(raw))
         ):
-            names.append((cx, cy, name))
+            names.append((x, x + w, cx, cy, name))
     boxes = []
     hits = []
     for (x, t, r, b), frets in _detect_chord_diagrams(ink, g, gray):
         cx = (x + r) / 2
         boxes.append((x0 + x - 2, y0 + t, x0 + r + 2, y0 + b + 1))
         names = [
-            (u, v, n) for u, v, n in names if not (x - 2 <= u <= r + 2 and t <= v <= b)
+            item
+            for item in names
+            if not (x - 2 <= item[2] <= r + 2 and t <= item[3] <= b)
         ]
         candidates = [
-            (abs(u - cx) + 0.25 * (t - v), (u, v, n))
-            for u, v, n in names
-            if v < t and abs(u - cx) < (r - x) * 0.65
+            (abs(item[2] - cx) + 0.25 * (t - item[3]), item)
+            for item in names
+            if item[3] < t and abs(item[2] - cx) < (r - x) * 0.65
         ]
         if candidates:
             label = min(candidates)[1]
             names.remove(label)
-            name = label[2]
+            name = label[4]
         else:
             name = infer_chord_name_from_diagram(frets) or f"Chord{offset+len(boxes)}"
+        frets = _normalize_diagram_bass_mutes(name, frets)
         hits.append(
             (cx + x0, name, ChordDiagram(name=name, frets=frets, source="diagram"))
         )
-    hits.extend((u + x0, n, None) for u, _, n in names)
+    # 过滤紧贴和弦图左侧的前缀文字幽灵和弦（如 Cadd9 旁的 C、A7sus4 旁的 A）。
+    for _, _, u, _, n in names:
+        ux = u + x0
+        if any(
+            diag is not None
+            and 0 <= dcx - ux <= 2.8 * g
+            and dname != n
+            and dname.startswith(n)
+            for dcx, dname, diag in hits
+        ):
+            continue
+        hits.append((ux, n, None))
     return sorted(hits, key=lambda hit: hit[0]), boxes
 
 
@@ -744,12 +787,12 @@ def _events(
             abs(rel_cx - col) <= 0.30 * g for col in dotted_cols
         ):
             continue
-        # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块），避免被误识为品位数字或揉弦。
+        # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块及正下方细竖符杆残段），避免被误识为品位 1/11 或揉弦。
         rel_cx = x + w / 2
         if any(
             ax0 - 0.22 * g <= rel_cx <= ax1 + 0.22 * g
             and y + h >= ay0 - 0.35 * g
-            and y <= ay1 + 0.35 * g
+            and (y <= ay1 + 0.35 * g or w <= 0.42 * g)
             for ax0, ay0, ax1, ay1 in arrow_boxes
         ):
             continue
@@ -1041,7 +1084,8 @@ def _system_bounds(systems, index, height, ink=None):
     prev = max((v[-1] for v, *_ in systems if v[-1] < top), default=None)
     nxt = min((v[0] for v, *_ in systems if v[0] > bot), default=None)
     above = max(0, top - round(8.5 * g), prev + 1 if prev is not None else 0)
-    below = min(height, bot + round(13 * g))
+    extra_gap = nxt is not None and nxt - bot > 18 * g
+    below = min(height, bot + round((18 if extra_gap else 13) * g))
     if ink is not None:
         density = np.count_nonzero(ink[:, left:right], axis=1)
         if prev is not None:
@@ -1059,9 +1103,14 @@ def _system_bounds(systems, index, height, ink=None):
         if nxt is not None:
             hi = min(below, nxt - round(2.3 * g))
             lo = bot + round(1.8 * g)
-            if nxt - bot > 12 * g:
-                lo = max(lo, min(bot + round(9.6 * g), nxt - round(5 * g)))
-            below = _valley(density, lo, hi, min(nxt - 4 * g, bot + 11 * g))
+            if extra_gap:
+                lo = max(lo, min(bot + round(13.5 * g), nxt - round(6.5 * g)))
+                target = min(nxt - 5 * g, bot + 16 * g)
+            else:
+                if nxt - bot > 12 * g:
+                    lo = max(lo, min(bot + round(9.6 * g), nxt - round(5 * g)))
+                target = min(nxt - 4 * g, bot + 11 * g)
+            below = _valley(density, lo, hi, target)
     elif nxt is not None:
         below = min(below, nxt - round(3.8 * g))
     return above, min(height, nxt if nxt is not None else height, max(bot + 1, below))
@@ -1235,9 +1284,18 @@ def recognize_raster_page(
                 if len(crossed) >= 3:
                     # 扫弦音组由当前和弦生成，避免重复播放叠印的叉。
                     beat.notes = [n for n in beat.notes if n.source_symbol != "pluck_x"]
-                # 清除扫弦箭头同列被弦线交叉或箭翼触发的低置信度残留杂音。
-                if beat.notes and all(
-                    n.confidence < 0.88 or n.technique.vibrato for n in beat.notes
+                # 清除扫弦箭头同列被弦线交叉、箭翼或下方符杆残段触发的杂音，避免吞掉整拍扫弦展开。
+                if beat.notes and (
+                    all(n.confidence < 0.88 or n.technique.vibrato for n in beat.notes)
+                    or (
+                        beat.strum in {"down", "up"}
+                        and len(beat.notes) <= 2
+                        and all(
+                            n.source_symbol == "pluck_x"
+                            or (n.string >= 4 and n.fret in {1, 11})
+                            for n in beat.notes
+                        )
+                    )
                 ):
                     beat.notes.clear()
                     beat.confidence = 1.0
@@ -1256,9 +1314,18 @@ def recognize_raster_page(
                     # 重叠容差区的和弦只归属右侧小节。
                     if end != right and cx >= end - 1.2 * g:
                         continue
-                    beat = nearest(cx)
-                    if not bar.beats[0].chord and cx < xs[0] + 0.8 * g:
-                        beat = bar.beats[0]
+                    beat_idx = min(range(len(xs)), key=lambda i: abs(xs[i] - cx))
+                    # 首拍宽和弦图中心常偏向右半拍，落在首拍前 1/3 区间且相邻于首拍时吸附到第 1 拍。
+                    if not bar.beats[0].chord and (
+                        cx < xs[0] + 0.8 * g
+                        or (
+                            beat_idx == 1
+                            and cx - xs[0] <= 2.6 * g
+                            and cx < start + 0.35 * (end - start)
+                        )
+                    ):
+                        beat_idx = 0
+                    beat = bar.beats[beat_idx]
                     if beat.chord_diagram and not diagram:
                         continue
                     beat.chord = name

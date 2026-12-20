@@ -18,6 +18,16 @@ from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 import zipfile
 
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(
+                encoding="utf-8",
+                errors="strict" if _stream is sys.stdin else "replace",
+            )
+        except OSError:
+            pass
+
 
 SKILL = Path(__file__).resolve().parents[1]
 

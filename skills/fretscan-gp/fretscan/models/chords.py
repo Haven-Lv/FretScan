@@ -89,6 +89,7 @@ CHORD_LIBRARY.update(
             "Esus4": "022200",
             "D/A": "x00232",
             "G/D": "xx0003",
+            "Em7/D": "xx0033",
             "F/C": "x33211",
             "Em/B": "x22000",
         }.items()

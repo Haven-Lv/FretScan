@@ -263,3 +263,84 @@ def test_validator_delta_and_guardrail_warnings():
         for idx in range(8)
     ]
     assert review_issues(ai_dict_to_score({"bars": ok_bars})) == []
+
+
+def test_validator_anti_false_green_checks_and_bass_mutes():
+    # 1. STRUM_NOTE_CONFLICT、ODD_TUPLET、CHORD_SHAPE_MISMATCH（含普通和弦错指法与斜杠和弦错低音）
+    score = ai_dict_to_score(
+        {
+            "chords": {
+                "G": "320003",
+                "A": "200232",
+                "Em7/D": "000033",
+            },
+            "bars": [
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4/4:5", "chord": "G", "strum": "down", "n": [[5, 1]]},
+                        {"d": "8", "strum": "up"},
+                        {"d": "4", "strum": "down"},
+                        {"d": "2", "strum": "down"},
+                    ],
+                }
+            ],
+        }
+    )
+    codes = {i["code"] for i in review_issues(score)}
+    assert {
+        "STRUM_NOTE_CONFLICT",
+        "ODD_TUPLET",
+        "CHORD_SHAPE_MISMATCH",
+    } <= codes
+
+    # 2. DELAYED_FIRST_CHORD：超过半数含和弦小节首拍无和弦而第 2 拍才挂和弦时触发
+    delayed_bars = [
+        {
+            "meter": "4/4",
+            "beats": [
+                {"d": "4", "strum": "down"},
+                {"d": "4", "chord": "G", "strum": "up"},
+                {"d": "2", "strum": "down"},
+            ],
+        }
+        for _ in range(8)
+    ]
+    delayed_codes = {
+        i["code"] for i in review_issues(ai_dict_to_score({"bars": delayed_bars}))
+    }
+    assert "DELAYED_FIRST_CHORD" in delayed_codes
+
+    # 3. 国内谱和弦图缺顶部 × 时，自动补回标准低音禁弹弦
+    assert r._normalize_diagram_bass_mutes("Cadd9", [0, 3, 2, 0, 3, 3]) == [
+        None,
+        3,
+        2,
+        0,
+        3,
+        3,
+    ]
+    assert r._normalize_diagram_bass_mutes("Dsus4", [0, 0, 0, 2, 3, 3]) == [
+        None,
+        None,
+        0,
+        2,
+        3,
+        3,
+    ]
+    assert r._normalize_diagram_bass_mutes("Em7/D", [0, 0, 0, 0, 3, 3]) == [
+        None,
+        None,
+        0,
+        0,
+        3,
+        3,
+    ]
+    assert r._normalize_diagram_bass_mutes("G6", [3, 0, 0, 0, 0, 0]) == [
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]

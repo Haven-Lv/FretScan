@@ -296,10 +296,24 @@ def _quantize(bar, xs, right, vertical, horizontal, bottom, gap):
             known.update(zip(missing, states[target][1]))
         else:
             length = remaining / len(missing)
-            for i in missing:
-                known[i] = DurationValue(
-                    base=4, tuplet_num=length.denominator, tuplet_den=length.numerator
-                )
+            if (length.denominator, length.numerator) in {
+                (3, 2),
+                (5, 4),
+                (6, 4),
+                (7, 4),
+            }:
+                for i in missing:
+                    known[i] = DurationValue(
+                        base=4,
+                        tuplet_num=length.denominator,
+                        tuplet_den=length.numerator,
+                    )
+            else:
+                # 无法用常规时值或标准连音配平时，按最接近的常规时值落位并交由校验器暴露拍数不符，避免生成 4/4:5 等怪胎连音。
+                for i in missing:
+                    ideal = target * widths[i] / total
+                    nearest_ticks = min(values, key=lambda t: abs(t - ideal))
+                    known[i] = values[nearest_ticks]
     for i, beat in enumerate(bar.beats):
         beat.duration = known.get(i, DurationValue())
     if bar.actual_quarter_beats() != bar.expected_quarter_beats():

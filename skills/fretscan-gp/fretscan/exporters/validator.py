@@ -3,7 +3,12 @@
 import re
 from fractions import Fraction
 
-from ..models.chords import resolve_score_pop_chords
+from ..models.chords import (
+    get_chord_diagram,
+    normalize_chord_name,
+    pitch_class,
+    resolve_score_pop_chords,
+)
 from ..models.score import Bar, BarWarning, Beat, DurationValue, ScoreDocument, Track
 
 
@@ -33,6 +38,9 @@ def _fmt(value: Fraction) -> str:
 
 
 _ANON_CHORD_RE = re.compile(r"Chord\d+")
+_VALID_TUPLETS = {(1, 1), (3, 2), (5, 4), (6, 4), (7, 4)}
+_STD_TUNING = [64, 59, 55, 50, 45, 40]
+_OPEN_BASS_TO_TREBLE = (40, 45, 50, 55, 59, 64)
 
 
 def _fmt_dur(d: DurationValue) -> str:
@@ -46,15 +54,60 @@ def _fmt_dur(d: DurationValue) -> str:
     return text
 
 
+def _chord_shape_issue(name: str, diagram) -> str | None:
+    if diagram.source == "library" or diagram.base_fret != 1 or len(diagram.frets) != 6:
+        return None
+    key = normalize_chord_name(name)
+    if not key:
+        return None
+    ref = get_chord_diagram(key)
+    if ref is None or ref.base_fret != 1 or len(ref.frets) != 6:
+        return None
+    sounding = [
+        (m + f) % 12
+        for m, f in zip(_OPEN_BASS_TO_TREBLE, diagram.frets)
+        if f is not None
+    ]
+    if not sounding:
+        return None
+    pcs = set(sounding)
+    ref_pcs = {
+        (m + f) % 12
+        for m, f in zip(_OPEN_BASS_TO_TREBLE, ref.frets)
+        if f is not None
+    }
+    lowest = sounding[0]
+    if "/" in key:
+        bass = key.split("/", 1)[1]
+        if lowest != pitch_class(bass):
+            return f"斜杠和弦 {name} 的最低发音弦与低音 {bass} 不符，疑似漏标低音禁弹弦 x，请对照原图核对"
+    extra = pcs - ref_pcs
+    missing = ref_pcs - pcs
+    if extra and (
+        len(pcs & ref_pcs) < min(2, len(ref_pcs))
+        or (lowest not in ref_pcs and bool(missing))
+    ):
+        return f"和弦 {name} 的指法音高与名称严重不符，疑似指法误识或漏标低音禁弹弦 x，请对照原图核对"
+    return None
+
+
 def validate_score(score: ScoreDocument) -> ScoreDocument:
     score.warnings[:] = [
         w
         for w in score.warnings
-        if w.code not in {"ANON_CHORD", "EXCESSIVE_LEADING_REST"}
+        if w.code
+        not in {
+            "ANON_CHORD",
+            "EXCESSIVE_LEADING_REST",
+            "DELAYED_FIRST_CHORD",
+            "CHORD_SHAPE_MISMATCH",
+        }
     ]
     bar_flagged_anon: set[str] = set()
     for track in score.tracks:
         leading_rest_bars = 0
+        chord_bars = 0
+        delayed_first_chord_bars = 0
         for bar in track.bars:
             bar.warnings[:] = [
                 w
@@ -67,6 +120,8 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     "INVALID_FRET",
                     "ANON_CHORD",
                     "REST_CONFLICT",
+                    "STRUM_NOTE_CONFLICT",
+                    "ODD_TUPLET",
                 }
             ]
             expected, actual = bar.expected_quarter_beats(), bar.actual_quarter_beats()
@@ -91,10 +146,29 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                 and any(not b.is_rest for b in bar.beats[1:])
             ):
                 leading_rest_bars += 1
+            if any(b.chord for b in bar.beats):
+                chord_bars += 1
+                if (
+                    len(bar.beats) >= 2
+                    and not bar.beats[0].chord
+                    and bar.beats[1].chord
+                ):
+                    delayed_first_chord_bars += 1
             low = []
             count = 0
             anon_seen: set[str] = set()
             for beat in bar.beats:
+                if (
+                    beat.duration.tuplet_num,
+                    beat.duration.tuplet_den,
+                ) not in _VALID_TUPLETS:
+                    bar.warnings.append(
+                        BarWarning(
+                            code="ODD_TUPLET",
+                            message=f"{label}存在非常规连音 {_fmt_dur(beat.duration)}，疑似自动凑拍产物，请对照原图核对真实时值",
+                            beat_id=beat.id,
+                        )
+                    )
                 if beat.chord and _ANON_CHORD_RE.fullmatch(beat.chord):
                     bar_flagged_anon.add(beat.chord)
                     if beat.chord not in anon_seen:
@@ -112,6 +186,19 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                             code="REST_CONFLICT",
                             severity="error",
                             message=f"{label}存在休止符与音符或扫弦同时生效的拍位，请保留其一",
+                            beat_id=beat.id,
+                        )
+                    )
+                if (
+                    not beat.is_rest
+                    and beat.strum in {"down", "up"}
+                    and 1 <= len(beat.notes) <= 2
+                    and all(n.source_symbol != "strum" for n in beat.notes)
+                ):
+                    bar.warnings.append(
+                        BarWarning(
+                            code="STRUM_NOTE_CONFLICT",
+                            message=f"{label}存在扫弦拍混入 {len(beat.notes)} 个孤立音符，编译时会跳过扫弦展开，请删除杂音或移除 strum 字段",
                             beat_id=beat.id,
                         )
                     )
@@ -157,6 +244,20 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     ),
                 )
             )
+        if (
+            total_bars >= 8
+            and delayed_first_chord_bars >= 4
+            and delayed_first_chord_bars * 2 >= chord_bars
+        ):
+            score.warnings.append(
+                BarWarning(
+                    code="DELAYED_FIRST_CHORD",
+                    message=(
+                        f"音轨「{track.name}」有 {delayed_first_chord_bars}/{chord_bars} 个含和弦小节"
+                        f"把首个和弦挂在第 2 拍而非第 1 拍，疑似初识偏移，请核对首拍和弦对齐"
+                    ),
+                )
+            )
     leftover_anon = sorted(
         name
         for name in score.chords
@@ -169,6 +270,15 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                 message=f"顶层 chords 仍残留未清理的占位和弦：{', '.join(leftover_anon)}",
             )
         )
+    if score.tracks and score.tracks[0].tuning == _STD_TUNING:
+        for name, diagram in score.chords.items():
+            if _ANON_CHORD_RE.fullmatch(name):
+                continue
+            msg = _chord_shape_issue(name, diagram)
+            if msg:
+                score.warnings.append(
+                    BarWarning(code="CHORD_SHAPE_MISMATCH", message=msg)
+                )
     return score
 
 
