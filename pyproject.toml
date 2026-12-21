@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fretscan"
-version = "0.8.1"
+version = "0.8.2"
 description = "本地开源吉他谱识谱与多格式导出工具（支持数字六线谱、国内弹唱谱、矢量PDF、多图拼接、中文无乱码导出 .gp / .gp5 / .musicxml）"
 readme = "README.md"
 license = { text = "MIT" }

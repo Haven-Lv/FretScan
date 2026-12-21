@@ -189,7 +189,7 @@ python -m pytest -v
 
 # 打包并执行仓库外解压冒烟测试
 python scripts/package_skill.py v0.8.1
-python scripts/smoke_skill.py dist/fretscan-gp-v0.8.1.zip
+python scripts/smoke_skill.py dist/fretscan-gp-v0.8.2.zip
 ```
 
 ## 文档与许可

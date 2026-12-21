@@ -121,6 +121,9 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     "ANON_CHORD",
                     "REST_CONFLICT",
                     "STRUM_NOTE_CONFLICT",
+                    "STRAY_PLUCK_IN_STRUM_BAR",
+                    "HIGH_FRET_OUTLIER",
+                    "CHORD_SHAPE_MISMATCH",
                     "ODD_TUPLET",
                 }
             ]
@@ -130,13 +133,25 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                 diff = actual - expected
                 delta = f"多 {_fmt(diff)} 拍" if diff > 0 else f"少 {_fmt(-diff)} 拍"
                 seq = ", ".join(_fmt_dur(b.duration) for b in bar.beats) or "空"
+                hint = ""
+                odd_16th = (
+                    sum(
+                        1
+                        for b in bar.beats
+                        if b.duration.base == 16 and b.duration.dots == 0
+                    )
+                    % 2
+                    == 1
+                )
+                if diff == Fraction(-1, 4) and odd_16th:
+                    hint = "；提示：常见原因为某拍漏检附点（如 8→8.）或漏识 1 个十六分音符，请对照原图核对，禁止把无关 16 分硬改为 8 分凑拍"
                 bar.warnings.append(
                     BarWarning(
                         code="BEAT_MISMATCH",
                         message=(
                             f"{label}总时值为 {_fmt(actual)} 拍（{delta}），"
                             f"与 {bar.time_numerator}/{bar.time_denominator} 拍"
-                            f"（{_fmt(expected)} 拍）不符；当前拍列: [{seq}]"
+                            f"（{_fmt(expected)} 拍）不符；当前拍列: [{seq}]{hint}"
                         ),
                     )
                 )
@@ -157,6 +172,23 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
             low = []
             count = 0
             anon_seen: set[str] = set()
+            strum_beats = sum(1 for b in bar.beats if b.strum in {"down", "up"})
+            pluck_x_beats = sum(
+                1
+                for b in bar.beats
+                if any(n.source_symbol == "pluck_x" for n in b.notes)
+            )
+            high_frets = [
+                n.fret
+                for b in bar.beats
+                for n in b.notes
+                if n.source_symbol == "number" and n.fret >= 5
+            ]
+            flag_high_outlier = (
+                pluck_x_beats >= 3
+                and 1 <= len(high_frets) <= 2
+                and all(f >= 10 for f in high_frets)
+            )
             for beat in bar.beats:
                 if (
                     beat.duration.tuplet_num,
@@ -202,6 +234,50 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                             beat_id=beat.id,
                         )
                     )
+                if (
+                    strum_beats >= 4
+                    and not beat.is_rest
+                    and beat.strum == "none"
+                    and 1 <= len(beat.notes) <= 2
+                ):
+                    bar.warnings.append(
+                        BarWarning(
+                            code="STRAY_PLUCK_IN_STRUM_BAR",
+                            message=f"{label}以扫弦为主但存在无扫弦标记的孤立单音拍，疑似漏识扫弦箭头或混入杂音，请对照原图核对",
+                            beat_id=beat.id,
+                        )
+                    )
+                if (
+                    track.tuning == _STD_TUNING
+                    and beat.chord
+                    and beat.chord_diagram
+                    and beat.strum in {"down", "up"}
+                    and not _ANON_CHORD_RE.fullmatch(beat.chord)
+                ):
+                    inline_msg = _chord_shape_issue(beat.chord, beat.chord_diagram)
+                    if inline_msg:
+                        bar.warnings.append(
+                            BarWarning(
+                                code="CHORD_SHAPE_MISMATCH",
+                                message=f"{label}内联和弦图异常：{inline_msg}",
+                                beat_id=beat.id,
+                            )
+                        )
+                if flag_high_outlier:
+                    outliers = [
+                        n
+                        for n in beat.notes
+                        if n.source_symbol == "number" and n.fret >= 10
+                    ]
+                    if outliers:
+                        bad = "、".join(f"{n.string}弦{n.fret}品" for n in outliers)
+                        bar.warnings.append(
+                            BarWarning(
+                                code="HIGH_FRET_OUTLIER",
+                                message=f"{label}开放把位分解中出现孤立高品位 {bad}，疑似符杆/水印误识，请对照原图核对",
+                                beat_id=beat.id,
+                            )
+                        )
                 nlow = sum(n.confidence < 0.72 for n in beat.notes)
                 if beat.confidence < 0.72 or nlow:
                     low.append(beat.id)

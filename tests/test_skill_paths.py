@@ -226,3 +226,60 @@ def test_slice_and_patch(score, tmp_path):
     after = json.loads(draft.read_text(encoding="utf-8"))
     assert len(after["bars"]) == 2 and [b["bar"] for b in after["bars"]] == [1, 2]
     assert after["metadata"]["tempo"] == 72 and "Chord1" not in after["chords"]
+
+    # 支持多段 replace_bars 列表，且在未改变总小节数时可与 update_bars 同次合并提交。
+    combo = run_score(
+        "patch",
+        str(draft),
+        "-",
+        stdin_text=json.dumps(
+            {
+                "replace_bars": [
+                    {
+                        "from": 1,
+                        "to": 1,
+                        "bars": [
+                            {
+                                "page": 1,
+                                "row": 1,
+                                "meter": "4/4",
+                                "beats": [{"d": "1", "chord": "G", "strum": "up"}],
+                            }
+                        ],
+                    }
+                ],
+                "update_bars": [
+                    {
+                        "bar": 2,
+                        "meter": "4/4",
+                        "beats": [{"d": "1", "chord": "G", "strum": "up"}],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+    )
+    assert combo.returncode == 0, combo.stdout + combo.stderr
+    after2 = json.loads(draft.read_text(encoding="utf-8"))
+    assert [b["beats"][0]["strum"] for b in after2["bars"]] == ["up", "up"]
+
+    # 若 replace_bars 与 update_bars 冲突于同一小节，则报错并回滚。
+    conflict = run_score(
+        "patch",
+        str(draft),
+        "-",
+        stdin_text=json.dumps(
+            {
+                "replace_bars": {
+                    "from": 1,
+                    "to": 1,
+                    "bars": [{"meter": "4/4", "beats": [{"d": "1", "strum": "down"}]}],
+                },
+                "update_bars": [
+                    {"bar": 1, "meter": "4/4", "beats": [{"d": "1", "strum": "up"}]}
+                ],
+            },
+            ensure_ascii=False,
+        ),
+    )
+    assert conflict.returncode != 0

@@ -344,3 +344,56 @@ def test_validator_anti_false_green_checks_and_bass_mutes():
         0,
         0,
     ]
+
+
+def test_validator_stray_pluck_high_fret_and_missing_dot_hint():
+    score = ai_dict_to_score(
+        {
+            "chords": {"G": "320033"},
+            "bars": [
+                # Bar 1: 少 0.25 拍且含奇数个 16 分音符，同时以扫弦为主却混入孤立 [3, "x"]
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4", "chord": "G", "strum": "down"},
+                        {"d": "8", "strum": "down"},
+                        {"d": "16", "strum": "up"},
+                        {"d": "16", "strum": "down"},
+                        {"d": "16", "strum": "up"},
+                        {"d": "16", "strum": "down"},
+                        {"d": "16", "strum": "up"},
+                        {"d": "8", "strum": "down"},
+                        {"d": "16", "strum": "down"},
+                        {"d": "16", "n": [[3, "x"]]},
+                    ],
+                },
+                # Bar 2: 开放把位分解中出现孤立 11 品杂音
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "8", "chord": "G", "n": [[6, "x"]]},
+                        {"d": "8", "n": [[4, "x"]]},
+                        {"d": "8", "n": [[4, 11], [2, "x"]]},
+                        {"d": "8", "n": [[3, "x"]]},
+                        {"d": "2", "n": [[2, "x"]]},
+                    ],
+                },
+                # Bar 3: 合法高把位独奏（无 pluck_x）不应误报 HIGH_FRET_OUTLIER
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4", "n": [[1, 12]]},
+                        {"d": "4", "n": [[1, 14]]},
+                        {"d": "2", "n": [[2, 12]]},
+                    ],
+                },
+            ],
+        }
+    )
+    issues = review_issues(score)
+    by_code = {i["code"]: i for i in issues}
+    assert {"BEAT_MISMATCH", "STRAY_PLUCK_IN_STRUM_BAR", "HIGH_FRET_OUTLIER"} <= set(by_code)
+    assert "漏检附点" in by_code["BEAT_MISMATCH"]["message"]
+    assert by_code["STRAY_PLUCK_IN_STRUM_BAR"]["bar"] == 1
+    assert by_code["HIGH_FRET_OUTLIER"]["bar"] == 2
+    assert all(i["bar"] != 3 for i in issues)

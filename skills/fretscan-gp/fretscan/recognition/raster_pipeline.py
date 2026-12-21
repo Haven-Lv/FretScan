@@ -649,8 +649,9 @@ def _wing_direction(crop, g):
         if (
             peak >= 0.16 * g
             and widths[peak] >= 0.22 * g
-            and widths[peak] - widths[: max(1, peak // 3)].mean() >= 0.10 * g
-            and np.count_nonzero(widths[: peak + 1] >= 0.12 * g) >= 0.06 * g
+            and widths[peak] - widths[: max(1, peak // 3)].mean() >= 0.08 * g
+            and np.count_nonzero(widths[: peak + 1] >= 0.12 * g)
+            >= max(1, int(0.06 * g))
         ):
             return direction
     return None
@@ -783,8 +784,8 @@ def _events(
             dotted_cols.append(dx_c)
     for x, y, w, h, area, cx in candidates:
         rel_cx = x + w / 2
-        if dotted_cols and w <= 0.55 * g and h <= 0.55 * g and any(
-            abs(rel_cx - col) <= 0.30 * g for col in dotted_cols
+        if dotted_cols and w <= 0.72 * g and h <= 0.55 * g and any(
+            abs(rel_cx - col) <= 0.35 * g for col in dotted_cols
         ):
             continue
         # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块及正下方细竖符杆残段），避免被误识为品位 1/11 或揉弦。
@@ -820,6 +821,9 @@ def _events(
         if abs(ys[s] - cy) > 0.48 * g or not (
             0.17 * g <= h <= 1.32 * g and w <= 1.65 * g
         ):
+            continue
+        # 过滤符杆穿过弦线后残留的极细短边角碎块，避免被误识为品位 1 或拼成 11。
+        if w <= 0.18 * g and h <= 0.44 * g:
             continue
         strings[s].append((x, y, x + w, y + h))
     for s, rects in enumerate(strings, 1):
@@ -940,8 +944,9 @@ def _rhythm(bar, xs, end, ink, bottom, g, votes=None):
     dots = [
         (x + w / 2, y + h / 2)
         for x, y, w, h, area in _components(band)
-        if 0.10 * g <= w <= 0.38 * g
-        and 0.10 * g <= h <= 0.38 * g
+        if 0.10 * g <= w <= 0.45 * g
+        and 0.10 * g <= h <= 0.45 * g
+        and 0.55 <= w / h <= 1.75
         and area > 0.5 * w * h
     ]
     known = {}
@@ -1310,6 +1315,9 @@ def recognize_raster_page(
                 return bar.beats[min(range(len(xs)), key=lambda i: abs(xs[i] - cx))]
 
             for cx, name, diagram in hits:
+                if start == left and diagram is None and cx < start:
+                    # 忽略行首左侧调号（如 1=G）落入首小节容差区的无图文字和弦。
+                    continue
                 if start - 1.2 * g <= cx < end - 0.2 * g:
                     # 重叠容差区的和弦只归属右侧小节。
                     if end != right and cx >= end - 1.2 * g:

@@ -391,8 +391,6 @@ def cmd_patch(draft, patch_source, python, root, env):
         raise SystemExit(f"补丁 JSON 解析失败：{exc}")
     if not isinstance(patch, dict):
         raise SystemExit("补丁必须是 JSON 对象")
-    if "replace_bars" in patch and "update_bars" in patch:
-        raise SystemExit("单次 patch 不能同时使用 replace_bars 和 update_bars")
 
     data = json.loads(draft.read_text(encoding="utf-8-sig"))
     bars = list(data.get("bars", []))
@@ -416,44 +414,77 @@ def cmd_patch(draft, patch_source, python, root, env):
                 chords[name] = shape
         summary_parts.append("chords")
 
+    replaced_ranges = []
     if "replace_bars" in patch:
-        spec = patch["replace_bars"]
-        if not isinstance(spec, dict) or not isinstance(spec.get("bars"), list):
-            raise SystemExit("replace_bars 必须包含 bars 列表")
-        new_bars = [dict(b) for b in spec["bars"]]
-        if "page" in spec:
-            page_no = int(spec["page"])
-            idxs = [i for i, b in enumerate(bars, 1) if b.get("page") == page_no]
-            if not idxs:
-                raise SystemExit(f"未找到第 {page_no} 页对应的小节")
-            start, end = idxs[0], idxs[-1]
-            for b in new_bars:
-                b.setdefault("page", page_no)
-        elif "from" in spec and "to" in spec:
-            start, end = int(spec["from"]), int(spec["to"])
-            if not (1 <= start <= end <= len(bars)):
+        raw_spec = patch["replace_bars"]
+        specs = raw_spec if isinstance(raw_spec, list) else [raw_spec]
+        if not specs:
+            raise SystemExit("replace_bars 不能为空")
+        planned = []
+        for spec in specs:
+            if not isinstance(spec, dict) or not isinstance(spec.get("bars"), list):
+                raise SystemExit("replace_bars 每项必须包含 bars 列表")
+            new_bars = [dict(b) for b in spec["bars"]]
+            if "page" in spec:
+                page_no = int(spec["page"])
+                idxs = [i for i, b in enumerate(bars, 1) if b.get("page") == page_no]
+                if not idxs:
+                    raise SystemExit(f"未找到第 {page_no} 页对应的小节")
+                start, end = idxs[0], idxs[-1]
+                for b in new_bars:
+                    b.setdefault("page", page_no)
+            elif "from" in spec and "to" in spec:
+                start, end = int(spec["from"]), int(spec["to"])
+                if not (1 <= start <= end <= len(bars)):
+                    raise SystemExit(
+                        f"replace_bars 范围 {start}-{end} 超出当前 1-{len(bars)}"
+                    )
+            else:
+                raise SystemExit("replace_bars 须提供 page 或 from/to")
+            planned.append((start, end, new_bars))
+        planned.sort(key=lambda item: item[0])
+        for prev, curr in zip(planned, planned[1:]):
+            if prev[1] >= curr[0]:
                 raise SystemExit(
-                    f"replace_bars 范围 {start}-{end} 超出当前 1-{len(bars)}"
+                    f"replace_bars 存在重叠范围：{prev[0]}-{prev[1]} 与 {curr[0]}-{curr[1]}"
                 )
-        else:
-            raise SystemExit("replace_bars 须提供 page 或 from/to")
-        bars[start - 1 : end] = new_bars
-        if new_bars:
-            touched_bars.update(range(start, start + len(new_bars)))
-            summary_parts.append(f"第 {start}-{start + len(new_bars) - 1} 小节")
-        else:
-            summary_parts.append(f"删除原第 {start}-{end} 小节")
+        length_changed = any(
+            len(new_bars) != end - start + 1 for start, end, new_bars in planned
+        )
+        if "update_bars" in patch and length_changed:
+            raise SystemExit(
+                "replace_bars 改变了总小节数，请先单独提交 replace_bars 重排编号，再提交 update_bars"
+            )
+        delta = 0
+        for start, end, new_bars in planned:
+            adj_start = start + delta
+            adj_end = end + delta
+            bars[adj_start - 1 : adj_end] = new_bars
+            if new_bars:
+                touched_bars.update(range(adj_start, adj_start + len(new_bars)))
+                replaced_ranges.append((adj_start, adj_start + len(new_bars) - 1))
+                summary_parts.append(
+                    f"第 {adj_start}-{adj_start + len(new_bars) - 1} 小节"
+                )
+            else:
+                summary_parts.append(f"删除原第 {start}-{end} 小节")
+            delta += len(new_bars) - (end - start + 1)
 
     if "update_bars" in patch:
         items = patch["update_bars"]
         if not isinstance(items, list):
             raise SystemExit("update_bars 必须是列表")
+        updated_nos = []
         for item in items:
             if not isinstance(item, dict) or "bar" not in item:
                 raise SystemExit("update_bars 每项必须包含 1-based 的 bar 字段")
             bar_no = int(item["bar"])
             if not 1 <= bar_no <= len(bars):
                 raise SystemExit(f"小节号 {bar_no} 超出当前范围 1-{len(bars)}")
+            if any(lo <= bar_no <= hi for lo, hi in replaced_ranges):
+                raise SystemExit(
+                    f"第 {bar_no} 小节同时出现在 replace_bars 和 update_bars 中，请只保留其一"
+                )
             updated = dict(item)
             old = bars[bar_no - 1]
             for hint in ("page", "row"):
@@ -461,9 +492,11 @@ def cmd_patch(draft, patch_source, python, root, env):
                     updated[hint] = old[hint]
             bars[bar_no - 1] = updated
             touched_bars.add(bar_no)
-        summary_parts.append(
-            "第 " + ",".join(str(n) for n in sorted(touched_bars)) + " 小节"
-        )
+            updated_nos.append(bar_no)
+        if updated_nos:
+            summary_parts.append(
+                "第 " + ",".join(str(n) for n in sorted(set(updated_nos))) + " 小节"
+            )
 
     for idx, bar in enumerate(bars, 1):
         bar["bar"] = idx
