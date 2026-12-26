@@ -115,7 +115,11 @@ def smoke(archive):
                 )
             )
 
-        assert query("report")["pending"] == [1]
+        assert query("report", "--summary")["pending"] == [1]
+        assert (
+            query("slice", "--page", "1", "--summary")["review_page"]["finding_count"]
+            == 0
+        )
         page = query("slice", "--page", "1")["review_page"]
         patch = work / "confirm.json"
         patch.write_text(
@@ -135,6 +139,11 @@ def smoke(archive):
         run("export", str(managed), str(work / "verified.gp"))
         report = json.loads((work / "acceptance.json").read_text(encoding="utf8"))
         assert report["gp"]["notes"] == 1 and report["pending"] == []
+        delivery = query("delivery", str(work / "verified.gp"))
+        assert (
+            delivery["delivery"] == "gp_read_back"
+            and delivery["verification"]["route"]["status"] == "unverified"
+        )
         if before != marker.stat().st_mtime_ns:
             raise RuntimeError("Unexpected reinstall on second run")
 

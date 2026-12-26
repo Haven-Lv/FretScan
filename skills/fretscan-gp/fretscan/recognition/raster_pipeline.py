@@ -41,6 +41,7 @@ _ocr_lock = Lock()
 @dataclass
 class _RasterResult(PageRecognitionResult):
     # 保存测得的时值和横坐标，拼接时若继承了不同拍号，仅重算估计拍。
+    layout: list = field(default_factory=list)
     rhythm: dict = field(default_factory=dict)
     meter_votes: list[tuple[int, int]] = field(default_factory=list)
 
@@ -298,6 +299,132 @@ def _remove_staff_lines(ink_strip, rel_ys, g):
             if np.count_nonzero(ink_strip[row]) >= 0.22 * clean.shape[1]:
                 clean[row, (horizontal[row] > 0) & ~keep] = 0
     return clean
+
+
+def _tab_label(gray, ys, start, g):
+    """Restrict suppression to an OCR-confirmed tall vertical label."""
+    pad = round(0.6 * g)
+    roi = gray[max(0, ys[0] - pad) : ys[-1] + pad, start : start + round(4 * g)]
+    for x, y, r, b, word in _text(roi):
+        if (
+            word.upper().replace(" ", "") == "TAB"
+            and b - y >= 2.2 * g
+            and 0 < r - x <= 2 * g
+            and r <= 3 * g
+        ):
+            return start + x, start + r
+    return None
+
+
+def _paired_boundaries(ink, systems, boundaries, layouts):
+    """Cross-check adjacent staves and restore jointly supported rules."""
+    h, w = ink.shape
+    ruled = _open(ink, w=max(40, int(w * 0.20)))
+    staffs = _line_groups(ruled, h, required=5)
+    for i, (ys, left, right, g) in enumerate(systems):
+        prev = systems[i - 1][0][-1] if i else -1
+        matches = [
+            staff
+            for staff in staffs
+            if prev < staff[0][0]
+            and 0 < ys[0] - staff[0][-1] <= 16 * g
+            and abs(left - staff[1]) <= 3 * g
+            and abs(right - staff[2]) <= 3 * g
+        ]
+        if len(matches) != 1:
+            continue
+        staff = matches[0]
+        above = _detect_barlines(ink, *staff)
+        layouts[i]["upper_staff"] = [round(float(x / w), 5) for x in above]
+        below = boundaries[i]
+        # Stems and barlines can both span a five-line staff. Only restore
+        # broken rules when almost the entire TAB column also supports them.
+        supported = [above[0]]
+        for x in above[1:-1]:
+            radius = max(2, round(0.25 * g))
+            col = ink[ys[0] : ys[-1] + 1, max(0, x - radius) : x + radius + 1]
+            if not col.size:
+                continue
+            density = float((col > 0).mean(axis=0).max())
+            distance = min(abs(x - b) for b in below)
+            if distance <= g or density >= 0.74:
+                supported.append(x)
+            if (
+                distance >= 3.5 * g
+                and density >= 0.97
+                and col.any(axis=1).mean() >= 0.98
+            ):
+                below.append(x)
+                layouts[i]["flags"].append("RESTORED_RULE")
+        below.sort()
+        supported.append(above[-1])
+
+        def agrees(x, seq):
+            return any(abs(x - b) <= 1.2 * g for b in seq)
+
+        if (
+            (len(below) == 2 and len(above) > 2)
+            or any(not agrees(x, below) for x in supported)
+            or any(not agrees(x, supported) for x in below)
+        ):
+            layouts[i]["flags"].append("STAFF_CONFLICT")
+        layouts[i]["paired_rules"] = [round(float(v / w), 5) for v in supported]
+        layouts[i]["count"] = len(below) - 1
+
+
+def _layout_rows(boundaries, systems, shape):
+    """Flag geometry, never force a particular bar count or erase pickups."""
+    h, w = shape[:2]
+    widths = [
+        (b - a) / g
+        for cuts, (_, _, _, g) in zip(boundaries, systems)
+        for a, b in zip(cuts, cuts[1:])
+        if b - a >= 3.5 * g
+    ]
+    typical = float(np.median(widths)) if len(widths) >= 3 else None
+    layouts = []
+    for row, (cuts, (ys, left, right, g)) in enumerate(zip(boundaries, systems), 1):
+        flags = []
+        for a, b in zip(cuts, cuts[1:]):
+            if typical and (b - a) / g > 2.15 * typical:
+                flags.append("WIDE_BAR")
+            if (
+                a != left
+                and b != right
+                and (b - a) / g < max(2.5, (typical or 0) * 0.28)
+            ):
+                flags.append("NARROW_BAR")
+        layouts.append(
+            dict(
+                row=row,
+                count=len(cuts) - 1,
+                spans=[],
+                timing=[],
+                flags=flags,
+                staff=[
+                    round(float(x), 5)
+                    for x in (left / w, ys[0] / h, right / w, ys[-1] / h)
+                ],
+            )
+        )
+    return layouts
+
+
+def _append_word(beat, verse, word):
+    lines = beat.verses().copy()
+    lines.extend([""] * (verse + 1 - len(lines)))
+    prior = lines[verse]
+    space = (
+        prior
+        and prior[-1].isascii()
+        and prior[-1].isalpha()
+        and word[0].isascii()
+        and word[0].isalpha()
+    )
+    lines[verse] += (" " if space else "") + word
+    beat.lyric = lines[0]
+    if len(lines) > 1:
+        beat.lyrics = lines
 
 
 def _detect_barlines(ink, ys, left, right, g):
@@ -678,6 +805,12 @@ def _is_lyric_box(word: str) -> bool:
     text = unicodedata.normalize("NFKC", word).strip()
     if not text:
         return False
+    if is_section_label(text) or re.fullmatch(
+        r"(?:[A-Z]段|结束句|过门|第\s*\d+\s*页|Page\s*\d+(?:\s*of\s*\d+)?|Dal?\s+Segno(?:\s+Segno)?|let\s+ring(?:\s+throughout)?)",
+        text,
+        re.I,
+    ):
+        return False
     if re.search("[一-鿿]", text):
         return True
     if not re.search("[A-Za-z]", text):
@@ -695,6 +828,11 @@ def _is_lyric_box(word: str) -> bool:
 
 
 def _lyrics(gray, x0=0, boxes=None):
+    lines = _verse_rows(gray, x0, boxes)
+    return lines[0] if lines else []
+
+
+def _verse_rows(gray, x0=0, boxes=None):
     raw_words = [
         ((y + b) / 2, b - y, x, r, b, word)
         for x, y, r, b, word in (_text(gray) if boxes is None else boxes)
@@ -720,23 +858,29 @@ def _lyrics(gray, x0=0, boxes=None):
             rows[-1].append(item)
         else:
             rows.append([item])
-    chosen = None
+    verses = []
+    last = None
     for row in rows:
-        has_cjk = any(re.search("[一-鿿]", w[4]) for w in row)
-        if has_cjk:
-            chosen = row
+        cy = float(np.mean([w[0] for w in row]))
+        if last is not None and cy - last > 2.6 * median_h:
             break
+        has_cjk = any(re.search("[一-鿿]", w[4]) for w in row)
+
         # 纯英文行要求具备足够的字母/单词证据，避免孤立误识字符充当歌词。
         en_tokens = [
             m.group(0)
             for w in row
             for m in _LYRIC_TOKEN_RE.finditer(unicodedata.normalize("NFKC", w[4]))
         ]
-        if len(en_tokens) >= 2 or sum(len(t) for t in en_tokens) >= 3:
-            chosen = row
-            break
-    if not chosen:
-        return []
+        if has_cjk or len(en_tokens) >= 2 or sum(map(len, en_tokens)) >= 3:
+            tokens = _lyric_tokens(row, x0)
+            if tokens:
+                verses.append(tokens)
+                last = cy
+    return verses[:5]
+
+
+def _lyric_tokens(chosen, x0):
     result = []
     for _, _, x, r, word in chosen:
         text = unicodedata.normalize("NFKC", word)
@@ -1463,6 +1607,10 @@ def recognize_raster_page(
                 code="OCR_UNAVAILABLE", message="OCR 不可用，仅使用几何和模板识别"
             )
         )
+    # Measure every system before interpreting attacks or fitting durations.
+    boundaries = [_detect_barlines(ink, *system) for system in systems]
+    result.layout = _layout_rows(boundaries, systems, gray.shape)
+    _paired_boundaries(ink, systems, boundaries, result.layout)
     for index, (ys, left, right, g) in enumerate(systems):
         check_cancelled(cancel_event)
         top, bottom = ys[0], ys[-1]
@@ -1497,7 +1645,12 @@ def recognize_raster_page(
             if len(bands) >= 2 and all(
                 0.6 * g <= b - a <= 1.45 * g for a, b in bands[-2:]
             ):
-                lyric_end = lyric_top + (bands[-2][1] + bands[-1][0]) // 2
+                mid = lyric_top + (bands[-2][1] + bands[-1][0]) // 2
+                words = list(_text(gray[lyric_top:mid, x0:x1]))
+                words.extend(
+                    (x, y + mid - lyric_top, r, b + mid - lyric_top, t)
+                    for x, y, r, b, t in _text(gray[mid:lyric_end, x0:x1])
+                )
         elif below - bottom > 9 * g:
             # 简谱区的数字、连线可能被识别为汉字，且偶发上下粘连成超高框；
             # 仅采信正常字高汉字的最小纵坐标，避免被粘连超高框误拉低，也避免被更下方附加文字拉高跳过真歌词。
@@ -1511,28 +1664,62 @@ def recognize_raster_page(
             if centers and min(centers) > 4.8 * g:
                 lyric_top = round(bottom + 5.4 * g)
                 words = None
-        lyrics = _lyrics(gray[lyric_top:lyric_end, x0:x1], x0, words)
-        cuts = _detect_barlines(ink, ys, left, right, g)
+        lyrics = _verse_rows(gray[lyric_top:lyric_end, x0:x1], x0, words)
+        layout = result.layout[index]
+        cuts = boundaries[index]
         prev = max((v[-1] for v, *_ in systems if v[-1] < top), default=-1)
         endings = marks.voltas(ink, top, prev, cuts, g, _symbol)
         marker_top = min(
             (y - round(0.9 * g) for _, y, _ in endings.values()), default=above
         )
-        view_top = max(0, prev + 1, min(above - round(1.7 * g), marker_top))
+        # Include the top staff and navigation marks in a paired system.
+        view_top = max(
+            0, prev + 1, min(above - round(1.7 * g), marker_top, top - round(17 * g))
+        )
+        layout["context"] = [max(1, index), min(len(systems), index + 2)]
         lyric_left = left
+        labels = {}
         for start, end in zip(cuts, cuts[1:]):
             check_cancelled(cancel_event)
             events = _events(
                 ink, ys, start, end, g, box, boxes, first_in_system=start == left
             )
+            if start == left and any(
+                x - start < 2.4 * g and n is not None for x, n, _ in events
+            ):
+                labels[start] = _tab_label(gray, ys, start, g)
+            if labels.get(start):
+                a, b = labels[start]
+                events = [
+                    (x, n, k) for x, n, k in events if n is None or not a <= x <= b
+                ]
+            if (
+                not events
+                and end != right
+                and not marks.repeat_marks(ink, ys, start, end, g)
+            ):
+                if labels.get(start) and end - start < 7 * g:
+                    layout["flags"].append("TAB_PREFIX")
+                    continue
+                if (
+                    start != left
+                    and end - start < 4 * g
+                    and "STAFF_CONFLICT" in layout["flags"]
+                ):
+                    labels[end] = _tab_label(gray, ys, end, g)
+                    if labels[end]:
+                        layout["flags"].append("SYSTEM_GAP")
+                        continue
             if end == right and start != left and not events and end - start < 2.2 * g:
                 continue
-            if start == left and end != right and end - start < 3.5 * g:
-                if not events or any(
-                    "TAB" in t[-1].upper().replace(" ", "")
-                    for t in _text(gray[top:bottom, start:end])
-                ):
-                    continue
+            if (
+                start == left
+                and end != right
+                and end - start < 3.5 * g
+                and not events
+                and not marks.repeat_marks(ink, ys, start, end, g)
+            ):
+                continue
             lyric_start = lyric_left
             lyric_left = end
             num, den = result.time_signature or (4, 4)
@@ -1564,6 +1751,12 @@ def recognize_raster_page(
                     ),
                     "",
                 )
+            layout["spans"].append(
+                [
+                    round(float(start / gray.shape[1]), 5),
+                    round(float(end / gray.shape[1]), 5),
+                ]
+            )
             result.bars.append(bar)
             xs = []
             for x, note, direction in events:
@@ -1609,6 +1802,8 @@ def recognize_raster_page(
                     beat.confidence = 1.0
             _merge_leading_arpeggio(bar, xs, g)
             if not xs:
+                layout["flags"].append("EMPTY_CANDIDATE")
+                layout["timing"].append([])
                 bar.warnings.append(
                     BarWarning(code="LOW_CONFIDENCE", message="小节内未找到音符")
                 )
@@ -1641,22 +1836,30 @@ def recognize_raster_page(
                         continue
                     beat.chord = name
                     beat.chord_diagram = diagram
-            for cx, c in lyrics:
-                if lyric_start <= cx < end:
-                    target = nearest(cx)
-                    if (
-                        target.lyric
-                        and target.lyric[-1].isascii()
-                        and target.lyric[-1].isalpha()
-                        and c[0].isascii()
-                        and c[0].isalpha()
-                    ):
-                        target.lyric += " " + c
-                    else:
-                        target.lyric += c
+            for verse, line in enumerate(lyrics):
+                for cx, word in line:
+                    if lyric_start <= cx < end:
+                        _append_word(nearest(cx), verse, word)
             result.rhythm[bar.index] = _rhythm(
                 bar, xs, end, ink, bottom, g, result.meter_votes
             )
+            known = result.rhythm[bar.index][2]
+            layout["timing"].append([i + 1 for i in range(len(xs)) if i not in known])
+            if (
+                start == left
+                and xs[0] - left < 2.3 * g
+                and len(bar.beats[0].notes) == 1
+            ):
+                # A vertical TAB label may be mistaken for a digit. A nearby
+                # pickup is also legal; retain both the note and the evidence.
+                layout["head"] = [
+                    bar.beats[0].notes[0].string,
+                    bar.beats[0].notes[0].fret,
+                ]
+            if len(xs) > 16 and len(cuts) == 2:
+                layout["flags"].append("DENSE_SINGLE_BAR")
+        layout["count"] = len(layout["spans"])
+        layout["flags"] = sorted(set(layout["flags"]))
         if on_progress:
             on_progress(
                 index + 1,
@@ -1664,6 +1867,10 @@ def recognize_raster_page(
                 f"本地 CPU 识别第 {index + 1}/{len(systems)} 行六线谱",
             )
         check_cancelled(cancel_event)
+    heads = [r["head"] for r in result.layout if "head" in r]
+    for row in result.layout:
+        if "head" in row and heads.count(row["head"]) >= 3:
+            row["flags"].append("REPEATED_LEFT_EDGE")
     beats = [beat for bar in result.bars for beat in bar.beats]
     notes = [n for beat in beats for n in beat.notes]
     crosses = [n for n in notes if n.source_symbol == "pluck_x"]

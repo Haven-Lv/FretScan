@@ -15,6 +15,42 @@ python scripts/score.py check work/review.tab.json
 python scripts/score.py export work/review.tab.json
 ```
 
+### v0.11.0 的增量复核
+
+以下路径按发布包目录示例。先从整页核对行数和原图路线，提交 `review.pages` 和 `expect`。缺少可靠路线时省略预期，报告会保留待核实状态。
+
+```powershell
+python scripts/score.py report work/review.tab.json --summary
+python scripts/score.py slice work/review.tab.json --page 1 --summary --offset 0 --limit 6
+python scripts/score.py slice work/review.tab.json --bars 1-4
+python scripts/score.py patch work/review.tab.json changes.json --preview
+python scripts/score.py patch work/review.tab.json changes.json
+```
+
+摘要未列出全部疑点时继续按偏移读取。完整报告可用 `report` 读取，`check` 和 `export` 的完整验收结果保存在受管工作目录中。已交付后重新执行同一草稿的成功检查会保留本轮交付凭据。每次导出后请使用实际输出路径和本次提取打印的 run_id。
+
+```powershell
+python scripts/score.py delivery work/review.tab.json result.gp --run-id 本次任务编号
+```
+
+`gp_read_back` 说明草稿、任务、成品路径、文件哈希和实际 GP 回读匹配。`verification` 另列独立路线与演奏预期，`needs_review` 表示仍有待核实项。没有预期时路线为 `unverified`。手写独立草稿、已有 GP 或其他格式继续用原检查流程。成品移走或编辑后原凭据不再适用。验收记录含本地绝对路径，不要直接公开。
+
+### 可选宿主进度监测
+
+宿主记录 `report --summary` 的 `progress.token`，下次可用 `report 草稿 --summary --previous 标识` 检测内容是否变化。也可以在宿主 Python 进程中从技能根目录导入标准库实现的监测器。
+
+```python
+from fretscan.assurance import ProgressGuard
+
+# 阈值由宿主按任务预算选择。每个任务创建一个实例。
+guard = ProgressGuard(idle_seconds=300, max_reads=6, max_tokens=50000)
+# 每次工具完成和独立定时器触发时调用，参数由宿主提供。
+def observe(progress, image_read, generated_tokens):
+    return guard.observe(progress, read=image_read, output_tokens=generated_tokens)
+```
+
+将报告的 `progress` 对象传入。相同草稿连续读图、长时间未更新或累计输出达到阈值时，返回原因、未决页和下一步建议。宿主负责轮询、取得累计用量、提示或中止请求，并在会话结束时调用 delivery。没有接入宿主时，技能命令无法干预正在进行的模型请求。
+
 每页独立执行读图、修订、确认三个步骤。无需修改时直接对照当前页确认。文件名 `changes.json` 和 `confirm.json` 代表调用方提供的补丁，也可用 `-` 从标准输入读取，格式见[确认示例](../skills/fretscan-gp/docs/SCHEMA.md#每页都要留下可复查的记录)。
 
 - `slice --page` 返回当前页的 `review_page`，只有分页读取会给出复核码。`--bars` 用于局部查询。改动会使受影响页面的旧码失效。
@@ -103,7 +139,7 @@ python -m fretscan convert tab.png -o song.musicxml
 
 ```bash
 python scripts/package_skill.py v0.8.1
-python scripts/smoke_skill.py dist/fretscan-gp-v0.10.0.zip
+python scripts/smoke_skill.py dist/fretscan-gp-v0.11.0.zip
 ```
 
 ## 运行测试

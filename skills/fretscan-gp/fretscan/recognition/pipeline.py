@@ -76,6 +76,29 @@ def _shape_distance(a: list[int | None], b: list[int | None]) -> float:
     return dist
 
 
+def _repairable(current, ref):
+    # Only repair an interior missing open dot, never change a bass, fret,
+    # barre, finger assignment, or explicitly supplied local fingering.
+    if (
+        current.source != "diagram"
+        or current.base_fret != ref.base_fret
+        or current.barres != ref.barres
+        or current.fingers != ref.fingers
+    ):
+        return False
+    diffs = [
+        (i, a, b) for i, (a, b) in enumerate(zip(current.frets, ref.frets)) if a != b
+    ]
+    return len(current.frets) == len(ref.frets) and (
+        not diffs
+        or (
+            len(diffs) == 1
+            and 1 < diffs[0][0] < len(ref.frets) - 1
+            and diffs[0][1:] == (None, 0)
+        )
+    )
+
+
 def _consolidate_chords(score: ScoreDocument) -> None:
     """整曲跨小节聚类和弦图：多数投票修复水印噪点，合并匿名 ChordN。"""
     named_shapes: dict[str, Counter] = {}
@@ -114,10 +137,7 @@ def _consolidate_chords(score: ScoreDocument) -> None:
                     continue
                 if not _is_anon_chord(beat.chord):
                     ref = consensus.get(beat.chord)
-                    if (
-                        ref is not None
-                        and _shape_distance(beat.chord_diagram.frets, ref.frets) <= 1.0
-                    ):
+                    if ref is not None and _repairable(beat.chord_diagram, ref):
                         beat.chord_diagram = ref.model_copy(deep=True)
                     continue
                 inferred = infer_chord_name_from_diagram(beat.chord_diagram.frets)
@@ -126,10 +146,7 @@ def _consolidate_chords(score: ScoreDocument) -> None:
                     beat.chord_diagram = (
                         consensus[inferred].model_copy(deep=True)
                         if inferred in consensus
-                        and _shape_distance(
-                            beat.chord_diagram.frets, consensus[inferred].frets
-                        )
-                        <= 1.0
+                        and _repairable(beat.chord_diagram, consensus[inferred])
                         else beat.chord_diagram.model_copy(update={"name": inferred})
                     )
                     continue
@@ -137,7 +154,11 @@ def _consolidate_chords(score: ScoreDocument) -> None:
                     (_shape_distance(beat.chord_diagram.frets, d.frets), name, d)
                     for name, d in consensus.items()
                 ]
-                close = [c for c in candidates if c[0] <= 1.0]
+                close = [
+                    c
+                    for c in candidates
+                    if c[0] <= 1.0 and _repairable(beat.chord_diagram, c[2])
+                ]
                 if close:
                     close.sort(key=lambda c: c[0])
                     if len(close) == 1 or close[0][0] + 0.25 < close[1][0]:
@@ -148,6 +169,8 @@ def _consolidate_chords(score: ScoreDocument) -> None:
                 shape_key = (
                     tuple(beat.chord_diagram.frets),
                     beat.chord_diagram.base_fret,
+                    tuple(beat.chord_diagram.barres),
+                    tuple(beat.chord_diagram.fingers),
                 )
                 if shape_key not in anon_canonical:
                     anon_name = f"Chord{len(anon_canonical) + 1}"
@@ -340,6 +363,7 @@ def recognize_documents(
             dict(
                 strings=sc,
                 detected=len(result.bars),
+                layout=getattr(result, "layout", []),
                 let_ring_from=getattr(result, "let_ring_from", None),
                 expected=result.expected_bars,
                 method=result.detection,
@@ -398,6 +422,11 @@ def recognize_documents(
     ):
         metadata.setdefault("title", match[1])
         metadata.setdefault("artist", match[2])
+    if pages:
+        title = metadata.get("title")
+        stem = Path(pages[0].source_name).stem
+        if title and stem and title != stem:
+            score.recognition["title_candidates"] = {"header": title, "filename": stem}
     metadata["tab_style"] = tab_style_detected
     score.metadata = ScoreMetadata(**metadata)
     score.recognition_engine = "+".join(sorted(engines)) or "cpu"

@@ -98,6 +98,32 @@
 
 对 `scripts/score.py extract` 创建的识别任务，保留同目录的 `raw.tab.json` 和 `review.tab.json`。手工编写的独立草稿与已有 GP 不要求补造原始页。
 
+### 边界、修订与原图预期
+
+以下为独立的简短示例，按实际输入替换。所有小节号、行号和拍位从 1 开始。拍位包含休止符，按事件顺序计数。
+
+```json
+{"review":{"pages":{"1":{"row_counts":[2,1]}}}}
+```
+
+`row_counts` 表示当前页从上至下每行实际小节数。计数不符、行号缺失或倒序会拦截检查。初识 `layout` 中的 `staff`、`spans` 和 `upper_staff` 为识别图的归一化位置，`context` 给出可回看的相邻行范围。`timing` 按节列出需要估算时值的拍位。保留原始坐标和初识号，使用当前页行与差异中的 source/bar 追踪修订后编号。
+
+```json
+{"update_beats":[{"bar":1,"beats":[{"d":"2.","n":[[2,1]]}]}]}
+```
+
+仅改拍列时保留原拍号、段落、反复和来源位置。整节替换使用 `update_bars` 或 `replace_bars`。先运行 `patch 草稿 补丁文件 --preview` 查看 `would_remove` 和差异。受管任务清除结构或拆并后须核实位置、显式提交顶层 `"remap_reviewed":true`。已有原图预期时，拆并要同时提交重排后的 `expect`。不确定时先保留原稿。
+
+```json
+{"expect":{"source":"首行两节反复一次，下一行直接结束","playback":[1,2,1,2,3],"lyric_lines":0,"effects":[{"bar":1,"beat":1,"kind":"arpeggio"}],"approximations":[{"bar":3,"note":"前倚音暂用占拍音表示"}]}}
+```
+
+`expect` 按整个对象替换，各项按需填写。先从原图记录每次实际经过的小节和依据，未知就省略 playback。检查发现路线不符会显示来源小节、经过次数、预期和实际落点并停止发布。双记号目标可用 `SegnoSegno`，跳转可用 `DSS` 或 `DaSegnoSegno`。每个书面跳转点模拟一次，复杂多重回返、同名目标或不同播放器行为须另行验证。只保存文字时必须说明未实现跳转。
+
+`let_ring` 为可选布尔值，表示全轨所有音符都应延音或全部不延音。局部例外请改用 `effects`，支持第一轨的 `let_ring`、`tie`（终点）、`arpeggio`、`brush`、`hopo`（起点）、`grace`。此处为读回预期，不能代替谱面上的实际技巧写法。未能精确编码的项目单列到 `approximations`。歌词行数按第一轨非空行号比对，逐字对应仍需对图。
+
+### 逐项核对
+
 1. 用 `slice "review.tab.json" --page 1` 读取当前页，先对整页原图，再看相关行图。对照 `review_page.evidence` 中的反复线、结尾号、括号音、延音、琶音等候选标记。小节号以初识时为准。对谱行边界和跨页延音，同时查看前后谱行。识别出的反复次数、第一结尾范围和同音延续仍需按原图核实。
 2. 用 `patch` 提交修订。只改小节属性时 `update_bars` 可以省略 `beats`，提供 `beats` 时按整小节替换。不要将不同页一次重写。全局参数和公共和弦尽量先核实，局部指法变体只在拍上覆盖。
 3. 修订后重新 `slice --page`。逐项对照 `review_page.changes` 的改前、改后值，特别留意原本正确的音符、时值、左手技巧、休止符及歌词。增删小节时 `source` 与 `bar` 指原编号和当前编号。`variants` 标出近似乐句，`compare` 是可对照的小节。保留原谱有意的变奏，不能自动照抄其他小节。
@@ -106,6 +132,8 @@
 ```json
 {"confirm":{"page":1,"receipt":"替换为当前页复核码","accept":["MARKS","NOTES"],"note":"第2行对照前行末音，确认跨行延音；第3行核实低音弦位置"}}
 ```
+
+有具体疑点时，在上述 `confirm` 内追加 `"decisions":{"当前疑点ID":"实际核对依据和处理结果"}`。逐一覆盖最新 `findings` 的 id，不能添加不存在的 id。修改后先重新读页。摘要默认每次 6 项，用 `--offset` 和 `--limit` 继续读取。VARIANT 展示本节与对照节的时值、扫弦、休止和弦品，PLUCK_X 给出所在弦及可解析的品位，SHAPE/DIAGRAM 对比指法图，BOUNDARY/VOLTA 需核实谱行或结尾。只有统计次数变化且对照证据不变时无需重签。
 
 5. 每页重复此过程，包括无需修改的页。对非谱页先标记 `non_music` 再确认。后续改动会使相关页复核码失效。用 `report "review.tab.json"` 查看 `pending` 和 `issues`，重新核实对应页。确认不能豁免同弦冲突、拍数不符、缺页等硬错误。`check` 和 `export` 都会检查确认记录。
 6. 验收结果写入工作目录 `acceptance.json`。导出 GP 后以 `gp` 中的实际音符、`used_chords`、`structure`、`playback`、`ties`、`arpeggios` 和 `lyric_bars` 为准。歌词键 `1.2` 表示第 1 轨第 2 行，统计拍内非空歌词所在的小节。确认记录仅证明已提交复核说明，程序无法验证提交者是否真正看过图片。没有试听就明确写未试听。

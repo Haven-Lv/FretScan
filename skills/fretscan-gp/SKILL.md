@@ -56,6 +56,13 @@ python "脚本目录/score.py" extract "1.png" "2.png"
 
 先阅读本 Skill 的 `docs/SCHEMA.md` 掌握 JSON 字段规范（不要改用其他文档中的旧命令）。
 
+### 先核边界与路线，再按页推进
+
+1. 看整页和相邻行。对照印刷小节号、上下谱表、弱起、行首和末行，按页用 `review.pages` 记录 `row_counts`。总数相同仍可能一行多切、下一行漏切。先处理空节、过宽小节和谱表冲突。不要把行首 TAB、下一行段落或页脚当成音符或歌词。
+2. 按原图独立记录 `expect.playback` 和 `source`，不要从导出结果抄预期。逐遍核实反复、各房范围、共用段和跳转去向。没有可靠证据时留空缺并说明待核实。先核实全局参数、和弦和段落，再按页修订。原图模式保留同名异指法、转位低音、指号和禁弹弦，检查零行或多行歌词。
+3. 每页先 `slice --page N --summary`，按需 `--bars` 展开。每看完一页就提交局部修改或记下无需修改的依据。连续读图没有进展时运行 `report 草稿 --summary`，按下一项处理，受阻时说明具体位置。跨页关系稳定后逐页确认。输出截断时缩小范围，不能替未读内容确认。
+4. 只改拍列优先 `update_beats`。整节替换先用 `patch 草稿 补丁文件 --preview` 查看清除项。拆并时重映射来源行、拍号、结构和预期位置。详见 [字段说明](docs/SCHEMA.md#每页都要留下可复查的记录)。
+
 ### 看图与分页策略
 
 - 每页先对照整页图，再看低置信度、节奏变化、反复与跳房子、跨行延音和琶音所在的行图。若行图中缺少标记，回到整页并同时检查相邻行。
@@ -66,15 +73,15 @@ python "脚本目录/score.py" extract "1.png" "2.png"
 python "脚本目录/score.py" slice "实际工作目录/review.tab.json" --page 1
 python "脚本目录/score.py" slice "实际工作目录/review.tab.json" --bars 1-15
 
-# 局部写回并实时校验涉及小节（支持 metadata、chords、replace_bars、update_bars）
+# 局部写回并实时校验涉及小节（支持 metadata、chords、replace_bars、update_bars、update_beats、expect）
 python "脚本目录/score.py" patch "实际工作目录/review.tab.json" -
 ```
 
-  `patch` 支持的顶层键：`review`（分页及拍号复核）、`metadata`（合并更新）、`chords`（合并更新，值设为 `null` 删除键）、`replace_bars`（单个范围对象 `{"page": 1, "bars": [...]}` / `{"from": 1, "to": 15, "bars": [...]}` 或多个互不重叠的范围列表，支持增删小节自动重排编号）、`update_bars`（按 `[{"bar": 5, ...}]` 单节更新；若 `replace_bars` 未改变总小节数且小节不重叠，可同次合并提交）。若当前环境支持子代理，可按页派发只读校对再由主流程逐页 `patch`。
+  `patch` 支持 `expect`、`update_beats`、`remap_reviewed`、单独的 `confirm`，以及`review`（分页及拍号复核）、`metadata`（合并更新）、`chords`（合并更新，值设为 `null` 删除键）、`replace_bars`（单个范围对象 `{"page": 1, "bars": [...]}` / `{"from": 1, "to": 15, "bars": [...]}` 或多个互不重叠的范围列表，支持增删小节自动重排编号）、`update_bars`（按 `[{"bar": 5, ...}]` 单节更新；若 `replace_bars` 未改变总小节数且小节不重叠，可同次合并提交）。若当前环境支持子代理，可按页派发只读校对再由主流程逐页 `patch`。
 
 ### 硬护栏（严格遵守）
 
-1. **禁止自造裁图、像素脚本或手工像素算术**：不要写 PIL / OpenCV / numpy 脚本重新裁图或做像素行检测，一律使用 `extract` 已产出的 `pages/` 和 `systems/`。同时**禁止对着行图手工做像素坐标比例换算来争论和弦落拍**——和弦图框相对拍位本就有 ±0.25～0.5 拍排版偏移，同一伴奏型小节按固定换和弦拍位统一对齐即可，不要陷入局部纠结。
+1. **禁止自造裁图、像素脚本或手工像素算术**：不要写 PIL / OpenCV / numpy 脚本重新裁图或做像素行检测，一律使用 `extract` 已产出的 `pages/` 和 `systems/`。同时**禁止对着行图手工做像素坐标比例换算来争论和弦落拍**——和弦图框相对拍位本就有 ±0.25～0.5 拍排版偏移，类似伴奏型只提供对照候选，最终以原图实际发音为准，不要陷入局部纠结。
 2. **禁止推倒底稿硬套模板或绕过 `patch`**：不要丢弃 `review.tab.json` 写脚本从头生成全曲，也不要自写临时脚本改 JSON 绕开 `score.py patch` 的实时校验。
 3. **禁止用休止符、附点或乱改 `16→8` 凑拍**：拍数不对必须回到原图核对真实时值。特别是遇到“少 0.25 拍且含奇数个 16 分音符”时，优先排查某拍是否漏检附点（如 `8`→`8.`）或漏识 1 个十六分音符，**严禁把无关的 `16` 分硬改成 `8` 分凑够 4 拍**，也绝不在第 1 拍补休止符凑平。
 4. **核对重复乐句**。查看 `variants` 列出的可对照小节，核实不同的低音、节奏与技巧。仅在读图确认后复用，保留有意的旋律变体。
@@ -89,7 +96,7 @@ python "脚本目录/score.py" patch "实际工作目录/review.tab.json" -
 
 ### 单页确认
 
-修改完成后重新 `slice --page N`，检查 `review_page.changes`、`variants`、`evidence` 和 `uncertain_source_bars`。对照原图后用 `patch` 单独传入 `{"confirm":{"page":1,"receipt":"当前页复核码","accept":[],"note":"本页具体核对依据"}}`。用本页返回的 `receipt`、全部已核实的 `risks` 和实际说明替换示例值。即使没改动也需要确认。禁止批量代签。全局参数、相关和弦图或小节改动会使受影响的确认失效。
+修改完成后重新 `slice --page N`，检查 `review_page.changes`、`variants`、`evidence` 和 `uncertain_source_bars`。对照原图后用 `patch` 单独传入 `{"confirm":{"page":1,"receipt":"当前页复核码","accept":[],"note":"本页具体核对依据"}}`。用本页返回的 `receipt`、全部已核实的 `risks` 和实际说明替换示例值。有 `findings` 时必须在 `confirm.decisions` 为每一个 id 写出对图依据。用 `--summary --offset 6 --limit 6` 等分批查看，直到 `more` 为空或 false。对比逐拍低音、额外弦、真实叉号和指法差异，不能用重复次数替代原图证据。即使没改动也需要确认。禁止批量代签。全局参数、相关和弦图或小节改动会使受影响的确认失效。
 
 ## 3. 严格检查
 
@@ -118,8 +125,10 @@ python "脚本目录/score.py" check "实际工作目录/review.tab.json"
 
 ```powershell
 python "脚本目录/score.py" export "实际工作目录/review.tab.json"
+python "脚本目录/score.py" delivery "实际工作目录/review.tab.json" "本轮实际输出.gp" --run-id "extract 给出的 run_id"
 ```
 
+- 对本轮提取的原生 GP 必须核对实际文件和 `delivery` 回读。没有 GP、凭据不匹配或读回失败时保留草稿并报告阻塞。工具执行成功、会话结束和检查通过都不能单独证明交付。路线 `unverified` 和技巧 `needs_review` 必须说明，文本跳转不等于自动执行。近似倚音等记入 `expect.approximations`。无独立原图预期时不能声称完全一致。
 - 默认省略输出参数。核实 `metadata.title` 后，脚本会在第一张原图或 PDF 同级 `FretScan导出/` 下生成 `曲名.gp`，重名自动加序号。交付成品和工作目录中的 `acceptance.json` 报告链接，注明临时工作目录的保留期限。以实际 GP 回读的和弦引用、延音及非空歌词行范围为准。
 - 用户明确指定输出路径时，在草稿路径后附上完整文件路径。若输入是会被清理的聊天临时附件，显式指定持久工作区内的 `FretScan导出/曲名.gp` 并先避开重名，不要把成品放进临时任务目录。
 - 脚本会重新严格检查、编译原生 GP 并回读内部谱面；失败时修复再试。用户另要 GP5 或 MusicXML 时，在 `export` 末尾分别加 `--format gp5` 或 `--format musicxml` 额外生成。若用户需要在 MuseScore 查看六线谱或导出 PDF，且直接打开 `.gp` 仅显示五线谱时，可额外导出 `--format musicxml`（内置 TAB 谱号与弦品信息）并在 MuseScore 中核对扫弦与跳转显示，同时保留原生 `.gp` 作为 Guitar Pro 主文件。

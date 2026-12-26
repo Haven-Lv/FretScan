@@ -20,11 +20,59 @@ def prop(el, name, child):
     return el.findtext(f"./Properties/Property[@name='{name}']/{child}")
 
 
+def validate_diagram(node, shape, loc):
+    if node is None:
+        raise ValueError(loc + " 指法图丢失")
+    offset = shape.base_fret - 1
+    positions = {
+        i: 0 if f == 0 else max(0, f - offset)
+        for i, f in enumerate(shape.frets)
+        if f is not None and f >= 0
+    }
+    actual = {int(x.get("string")): int(x.get("fret")) for x in node.findall("Fret")}
+    if (
+        int(node.get("baseFret", "0")) != offset
+        or actual != positions
+        or len(actual) != len(node.findall("Fret"))
+    ):
+        raise ValueError(loc + " 和弦图弦品改变")
+    names = {1: "Index", 2: "Middle", 3: "Ring", 4: "Pinky", "T": "Thumb"}
+    fingers = {i: names[f] for i, f in enumerate(shape.fingers) if f}
+    if not shape.fingers:
+        fingers = {
+            i: "Index"
+            for i, f in enumerate(shape.frets)
+            if f and f > 0 and f in shape.barres
+        }
+    got = {
+        int(x.get("string")): x.get("finger")
+        for x in node.findall("Fingering/Position")
+    }
+    if got != fingers:
+        raise ValueError(loc + " 和弦图指号改变")
+
+
+def simulate(bars):
+    from .gp7_writer import write_form
+    from xml.dom.minidom import Document
+
+    doc = Document()
+    masters = []
+    for bar in bars:
+        master = doc.createElement("MasterBar")
+        write_form(master, bar)
+        masters.append(ET.fromstring(master.toxml()))
+    return playback(masters)
+
+
 def playback(masters):
-    """Simulate ordinary and nested repeats, volta and a single D.C./D.S. traversal."""
+    """A written jump is taken once, after any active repeat at that bar."""
     targets = {
         d.text: i for i, m in enumerate(masters) for d in m.findall("Directions/Target")
     }
+    if sum(len(m.findall("Directions/Target")) for m in masters) != len(targets):
+        raise ValueError("同名跳转目标不唯一，请先核实段落")
+    taken = set()
     stack = []
     played = []
     i = 0
@@ -52,30 +100,14 @@ def playback(masters):
             played.append(i + 1)
         if play and jump and jump.endswith("AlFine") and targets.get("Fine") == i:
             return played
-        action = m.findtext("Directions/Jump") if play else None
-        if action in ("DaCoda", "DaDoubleCoda"):
-            dest = action[2:]
-            if jump and jump.endswith("Al" + dest):
-                if dest not in targets:
-                    raise ValueError("缺少 " + dest)
-                i = targets[dest]
-                jump = "done"
-                stack.clear()
-                ending = 1
-                continue
-        elif action and not jump:
-            jump = action
-            dest = "Segno" if action.startswith("DaSegno") else None
-            for label in ("DoubleCoda", "Coda", "Fine"):
-                if action.endswith("Al" + label) and label not in targets:
-                    raise ValueError("缺少 " + label)
-            if dest and dest not in targets:
-                raise ValueError("缺少 Segno")
-            i = targets[dest] if dest else 0
-            stack.clear()
-            ending = 1
-            continue
-        if r is not None and r.get("end") == "true":
+        actions = m.findall("Directions/Jump") if play else []
+        if len(actions) > 1:
+            raise ValueError(f"第 {i+1} 小节含多个跳转，需核对执行顺序")
+        action = actions[0].text if actions else None
+        closing = r is not None and r.get("end") == "true"
+        # When a D.S. re-enters a section after its repeat start, a subsequent
+        # written return at the closing bar takes priority over an implicit repeat.
+        if closing and not (action and not stack and jump):
             if not stack:
                 stack.append([0, 1])
             if stack[-1][1] < int(r.get("count", "2")):
@@ -83,6 +115,35 @@ def playback(masters):
                 i = stack[-1][0]
                 continue
             ending = stack.pop()[1]
+        dest = None
+        if action in ("DaCoda", "DaDoubleCoda"):
+            if jump and jump.endswith("Al" + action[2:]):
+                dest = action[2:]
+                jump = "done"
+        elif action and i not in taken:
+            if action not in _DIRECTION_JUMPS.values():
+                raise ValueError(f"未知跳转 {action}")
+            taken.add(i)
+            # A plain second return preserves an armed To Coda / Fine.
+            if not jump or "Al" in action:
+                jump = action
+            dest = (
+                "SegnoSegno"
+                if action.startswith("DaSegnoSegno")
+                else "Segno"
+                if action.startswith("DaSegno")
+                else "start"
+            )
+            for label in ("DoubleCoda", "Coda", "Fine"):
+                if action.endswith("Al" + label) and label not in targets:
+                    raise ValueError("缺少 " + label)
+        if dest:
+            if dest != "start" and dest not in targets:
+                raise ValueError("缺少 " + dest + "，请核对相邻行和整页")
+            i = 0 if dest == "start" else targets[dest]
+            stack.clear()
+            ending = 1
+            continue
         i += 1
     if jump and "Al" in jump:
         raise ValueError("跳转未到达 Fine 或 To Coda")
@@ -143,6 +204,11 @@ def audit(raw, expected=None):
     refs = 0
     ties = rings = arpeggios = fingerings = 0
     used = set()
+    effects = {}
+    text_only = []
+    diagram_refs = []
+    from ..assurance import text_marks
+
     verses = {}
     structure = []
     for mi, master in enumerate(masters, 1):
@@ -201,6 +267,32 @@ def audit(raw, expected=None):
                 rings += sum(n.find("LetRing") is not None for n in ns)
                 arpeggios += int(b.find("Arpeggio") is not None)
                 fingerings += sum(n.find("LeftFingering") is not None for n in ns)
+                for kind, present in {
+                    "let_ring": any(n.find("LetRing") is not None for n in ns),
+                    "tie": any(
+                        n.find("Tie[@destination='true']") is not None for n in ns
+                    ),
+                    "arpeggio": b.find("Arpeggio") is not None,
+                    "brush": prop(b, "Brush", "Direction") is not None,
+                    "grace": b.find("GraceNotes") is not None,
+                    "hopo": any(
+                        n.find("Properties/Property[@name='HopoOrigin']") is not None
+                        for n in ns
+                    ),
+                }.items():
+                    if present:
+                        effects.setdefault(kind, []).append([ti + 1, mi + 1, bi + 1])
+                for kind in text_marks(b.findtext("FreeText") or ""):
+                    if kind == "jump" and m.find("Directions/Jump") is None:
+                        text_only.append(
+                            dict(kind=kind, track=ti + 1, bar=mi + 1, beat=bi + 1)
+                        )
+                    if kind == "let_ring" and not any(
+                        n.find("LetRing") is not None for n in ns
+                    ):
+                        text_only.append(
+                            dict(kind=kind, track=ti + 1, bar=mi + 1, beat=bi + 1)
+                        )
                 for li, line in enumerate(b.findall("Lyrics/Line"), 1):
                     if (line.text or "").strip():
                         verses.setdefault(f"{ti+1}.{li}", set()).add(mi + 1)
@@ -210,6 +302,8 @@ def audit(raw, expected=None):
                     if cid not in shapes:
                         raise ValueError(loc + " 和弦引用丢失")
                     used.add(shapes[cid].get("name") or cid)
+                    if shapes[cid].find("Diagram") is not None:
+                        diagram_refs.append((ti + 1, mi + 1, bi + 1))
                 if not t:
                     continue
                 src = t.bars[mi].beats[bi]
@@ -236,8 +330,18 @@ def audit(raw, expected=None):
                     raise ValueError(loc + " 琶音方向或位置改变")
                 if bool(src.chord or src.chord_diagram) != (cid is not None):
                     raise ValueError(loc + " 和弦位置改变")
-                if src.chord_diagram and cid and shapes[cid].find("Diagram") is None:
-                    raise ValueError(loc + " 指法图丢失")
+                if prop(b, "Brush", "Direction") != (
+                    src.strum.capitalize() if src.strum in ("up", "down") else None
+                ):
+                    raise ValueError(loc + " 扫弦位置或方向改变")
+                if cid is not None:
+                    shape = src.chord_diagram or expected.chords.get(src.chord)
+                    if shapes[cid].get("name") != clean_xml(
+                        src.chord or src.chord_diagram.name
+                    ):
+                        raise ValueError(loc + " 和弦名称改变")
+                    if shape and len(shape.frets) == t.string_count:
+                        validate_diagram(shapes[cid].find("Diagram"), shape, loc)
                 if [v.text or "" for v in b.findall("Lyrics/Line")] != [
                     clean_xml(x) for x in src.verses()
                 ]:
@@ -272,6 +376,9 @@ def audit(raw, expected=None):
                     ):
                         raise ValueError(loc + " 弦品、音高或技巧不匹配")
     return dict(
+        effects=effects,
+        text_only=text_only,
+        diagram_count=len(diagram_refs),
         tracks=len(tracks),
         bars=len(masters),
         notes=count,

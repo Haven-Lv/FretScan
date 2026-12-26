@@ -132,6 +132,7 @@ _DIRECTION_TARGETS = {
     "DoubleCoda": "DoubleCoda",
     "Segno": "Segno",
     "SegnoSegno": "SegnoSegno",
+    "DoubleSegno": "SegnoSegno",
     "Fine": "Fine",
 }
 _DIRECTION_JUMPS = {
@@ -145,6 +146,12 @@ _DIRECTION_JUMPS = {
     "DaCapoAlDoubleCoda": "DaCapoAlDoubleCoda",
     "DCAlFine": "DaCapoAlFine",
     "DaCapoAlFine": "DaCapoAlFine",
+    "DSS": "DaSegnoSegno",
+    "DalSegnoSegno": "DaSegnoSegno",
+    **{
+        "DaSegnoSegno" + ending: "DaSegnoSegno" + ending
+        for ending in ("", "AlCoda", "AlDoubleCoda", "AlFine")
+    },
     "DS": "DaSegno",
     "DalSegno": "DaSegno",
     "DaSegno": "DaSegno",
@@ -631,23 +638,7 @@ def _gpif(score: ScoreDocument) -> bytes:
         _add(key, "Mode", "Minor" if minor else "Major")
         _add(key, "Sharps", "Sharps")
         _add(mb, "Time", f"{bar.time_numerator}/{bar.time_denominator}")
-        if bar.repeat_start or bar.repeat_end:
-            _add(
-                mb,
-                "Repeat",
-                start=_bool(bar.repeat_start),
-                end=_bool(bar.repeat_end > 0),
-                count=bar.repeat_end,
-            )
-        if bar.volta:
-            _add(mb, "AlternateEndings", " ".join(str(v) for v in bar.volta))
-        if bar.directions:
-            dirs_el = _add(mb, "Directions")
-            for mark in bar.directions:
-                if mark in _DIRECTION_TARGETS:
-                    _add(dirs_el, "Target", _DIRECTION_TARGETS[mark])
-                elif mark in _DIRECTION_JUMPS:
-                    _add(dirs_el, "Jump", _DIRECTION_JUMPS[mark])
+        write_form(mb, bar)
         if bar.section:
             section = _add(mb, "Section")
             _add(section, "Letter")
@@ -668,6 +659,29 @@ def _gpif(score: ScoreDocument) -> bytes:
                 voice, "Beats", " ".join(map(str, range(start, len(beats.childNodes))))
             )
     return doc.toxml(encoding="utf-8")
+
+
+def write_form(mb, bar):
+    """Shared by the preflight simulator and GPIF writer."""
+    if bar.repeat_start or bar.repeat_end:
+        _add(
+            mb,
+            "Repeat",
+            start=_bool(bar.repeat_start),
+            end=_bool(bar.repeat_end > 0),
+            count=bar.repeat_end,
+        )
+    if bar.volta:
+        _add(mb, "AlternateEndings", " ".join(str(v) for v in bar.volta))
+    if bar.directions:
+        dirs_el = _add(mb, "Directions")
+        for mark in bar.directions:
+            if mark in _DIRECTION_TARGETS:
+                _add(dirs_el, "Target", _DIRECTION_TARGETS[mark])
+            elif mark in _DIRECTION_JUMPS:
+                _add(dirs_el, "Jump", _DIRECTION_JUMPS[mark])
+            else:
+                raise ValueError(f"不支持的跳转标记 {mark}")
 
 
 def export_gp7_bytes(score: ScoreDocument) -> bytes:

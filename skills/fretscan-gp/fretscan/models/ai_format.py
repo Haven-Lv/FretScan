@@ -207,6 +207,25 @@ def review_issues(score):
             count = pages.count(i)
             if not count and not row.get("non_music"):
                 flag("MISSING_PAGE", f"第 {i} 页无小节，请补录或确认非谱页")
+            expected_rows = row.get("row_counts")
+            if expected_rows:
+                measured = [0] * len(expected_rows)
+                invalid = False
+                prior = 0
+                for bar in track.bars:
+                    if bar.source_page != i:
+                        continue
+                    n = bar.source_row
+                    if not n or n > len(measured) or n < max(1, prior):
+                        invalid = True
+                        continue
+                    measured[n - 1] += 1
+                    prior = n
+                if invalid or measured != expected_rows:
+                    flag(
+                        "ROW_COUNT",
+                        f"第 {i} 页逐行预期 {expected_rows}，实际 {measured}，请检查漏节、多切和行序",
+                    )
             if count and row.get("non_music"):
                 flag("PAGE_CONFLICT", f"第 {i} 页仍有小节，不能标记为非谱页")
             expected = row.get("expected")

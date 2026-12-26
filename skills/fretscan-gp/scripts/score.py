@@ -32,7 +32,7 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL))
-from fretscan import review as review_tools  # noqa: E402
+from fretscan import assurance, review as review_tools  # noqa: E402
 
 sys.path.pop(0)
 
@@ -275,6 +275,7 @@ def new_work(inputs, custom):
         )
     work.mkdir(parents=True, exist_ok=False)
     info = {
+        "run_id": uuid.uuid4().hex,
         "source": str(first),
         "fallback": name,
         "managed": None if custom else work.name,
@@ -340,7 +341,7 @@ def parse_bar_range(spec, total):
     return start, end
 
 
-def cmd_slice(draft, page, bars_spec):
+def cmd_slice(draft, page, bars_spec, summary=False, offset=0, limit=6):
     data = json.loads(draft.read_text(encoding="utf-8-sig"))
     bars = data.get("bars", [])
     if page is None and not bars_spec:
@@ -357,6 +358,18 @@ def cmd_slice(draft, page, bars_spec):
         )
         return
     info = review_tools.page_info(draft, data, page)
+    if summary:
+        row = info.get("review_page")
+        if not row or offset < 0 or not 1 <= limit <= 50:
+            raise SystemExit("摘要需要受管草稿、--page，offset >= 0，limit 为 1–50")
+        compact = assurance.page_summary(row)
+        compact.update(
+            findings=row["findings"][offset : offset + limit],
+            offset=offset,
+            more=len(row["findings"]) > offset + limit,
+        )
+        print(json.dumps({"review_page": compact}, ensure_ascii=False))
+        return
     if page is not None:
         picked = [(i, bar) for i, bar in enumerate(bars, 1) if bar.get("page") == page]
         if not picked and 1 <= page <= len(
@@ -390,7 +403,24 @@ def cmd_slice(draft, page, bars_spec):
         "bars": [dict(bar, bar=i) for i, bar in picked],
     }
     if data.get("recognition"):
-        out["recognition"] = data["recognition"]
+        rec = data["recognition"]
+        out["recognition"] = {k: v for k, v in rec.items() if k != "pages"}
+        out["recognition"]["pages"] = [
+            dict(
+                {k: v for k, v in row.items() if k not in ("layout", "evidence")},
+                page=i,
+            )
+            for i, row in enumerate(rec.get("pages", []), 1)
+            if i in {b.get("page") for _, b in picked}
+        ]
+        if bars_spec:
+            full = review_tools.assess(data, review_tools.baseline(draft, data))
+            out["findings"] = [
+                x
+                for pg in full["pages"]
+                for x in pg["findings"]
+                if x.get("bar") in selected_set
+            ]
     issues = [
         item
         for item in data.get("review_issues", [])
@@ -401,7 +431,7 @@ def cmd_slice(draft, page, bars_spec):
     print(format_ai_json(out))
 
 
-def cmd_patch(draft, patch_source, python, root, env):
+def cmd_patch(draft, patch_source, python, root, env, preview=False):
     raw_patch = (
         sys.stdin.read()
         if patch_source == "-"
@@ -426,10 +456,49 @@ def cmd_patch(draft, patch_source, python, root, env):
         "chords",
         "replace_bars",
         "update_bars",
+        "update_beats",
+        "expect",
+        "remap_reviewed",
         "confirm",
     }:
         raise SystemExit("未知补丁字段")
     original = review_tools.baseline(draft, data)
+    protected = (
+        *review_tools.FORM,
+        "meter",
+        "tempo",
+        "section",
+        "is_anacrusis",
+        "page",
+        "row",
+    )
+    losses = []
+
+    def removed(no, old, new):
+        fields = {k: old[k] for k in protected if k in old and k not in new}
+        if fields:
+            losses.append(dict(bar=no, removed=fields))
+
+    if "expect" in patch:
+        data["expect"] = patch["expect"]
+        summary_parts.append("原图预期")
+    partial = patch.get("update_beats", [])
+    if not isinstance(partial, list):
+        raise SystemExit("update_beats 须为列表")
+    if partial:
+        edits = patch.setdefault("update_bars", [])
+        if not isinstance(edits, list):
+            raise SystemExit("update_bars 须为列表")
+        for item in partial:
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"bar", "beats"}
+                or type(item["bar"]) is not int
+                or not 1 <= item["bar"] <= len(bars)
+                or not isinstance(item["beats"], list)
+            ):
+                raise SystemExit("update_beats 每项需要有效 bar 和 beats 数组")
+            edits.append({**bars[item["bar"] - 1], **item})
     if "confirm" in patch:
         if len(patch) != 1:
             raise SystemExit("请先完成修改，再单独确认当前页")
@@ -468,7 +537,14 @@ def cmd_patch(draft, patch_source, python, root, env):
                 if not 1 <= i <= len(report["pages"]):
                     raise SystemExit("无效页号")
                 for name, value in fields.items():
-                    if name == "expected":
+                    if name == "row_counts":
+                        if (
+                            not isinstance(value, list)
+                            or not value
+                            or not all(type(v) is int and v >= 0 for v in value)
+                        ):
+                            raise SystemExit("row_counts 须按行列出非负整数")
+                    elif name == "expected":
                         if type(value) is not int or value < 1:
                             raise SystemExit("expected 须为正整数")
                     elif (
@@ -543,8 +619,21 @@ def cmd_patch(draft, patch_source, python, root, env):
             raise SystemExit(
                 "replace_bars 改变了总小节数，请先单独提交 replace_bars 重排编号，再提交 update_bars"
             )
+        if length_changed:
+            if data.get("expect") and "expect" not in patch:
+                raise SystemExit("拆并小节后须同时更新 expect 中的原图位置")
+            if original and patch.get("remap_reviewed") is not True and not preview:
+                raise SystemExit(
+                    "拆并前请 --preview，核实重排后的页行、拍号及曲式边界，再显式提交 remap_reviewed=true"
+                )
         delta = 0
         for start, end, new_bars in planned:
+            for j in range(end - start + 1):
+                removed(
+                    start + j,
+                    bars[start + delta - 1 + j],
+                    new_bars[j] if j < len(new_bars) else {},
+                )
             adj_start = start + delta
             adj_end = end + delta
             bars[adj_start - 1 : adj_end] = new_bars
@@ -573,12 +662,15 @@ def cmd_patch(draft, patch_source, python, root, env):
                 raise SystemExit(
                     f"第 {bar_no} 小节同时出现在 replace_bars 和 update_bars 中，请只保留其一"
                 )
+            if bar_no in updated_nos:
+                raise SystemExit(f"重复修改第 {bar_no} 小节")
             old = bars[bar_no - 1]
             # A metadata-only correction must not erase all the other beats.
             updated = {**old, **item} if "beats" not in item else dict(item)
             for hint in ("page", "row"):
                 if hint not in updated and hint in old:
                     updated[hint] = old[hint]
+            removed(bar_no, old, updated)
             bars[bar_no - 1] = updated
             touched_bars.add(bar_no)
             updated_nos.append(bar_no)
@@ -590,6 +682,28 @@ def cmd_patch(draft, patch_source, python, root, env):
     for idx, bar in enumerate(bars, 1):
         bar["bar"] = idx
     data["bars"] = bars
+    if preview:
+        print(
+            json.dumps(
+                dict(
+                    would_remove=losses,
+                    changes=review_tools.compare(
+                        json.loads(draft.read_text(encoding="utf-8-sig"))["bars"], bars
+                    ),
+                ),
+                ensure_ascii=False,
+            )
+        )
+        return
+    if losses:
+        print(
+            "整节替换将清除 " + json.dumps(losses, ensure_ascii=False), file=sys.stderr
+        )
+        if original and patch.get("remap_reviewed") is not True:
+            raise SystemExit(
+                "请用 update_beats 保留属性，或核对清除项后提交 remap_reviewed=true"
+            )
+    assurance.validate(data.get("expect", {}), len(bars))
     if original:
         results = review_tools.assess(data, original)
         pending = results["pending"]
@@ -709,7 +823,12 @@ def print_extract_index(work, raw):
                 if (systems_dir / img_name).is_file()
                 else f"pages/page_{page}.png"
             )
-            print(f"  P{page} R{row} | {img_label} | {span} | 告警 {issue_count} 条")
+            layout = rec.get("pages", [{}] * page)[page - 1].get("layout", [])
+            flags = next((r["flags"] for r in layout if r["row"] == row), [])
+            print(
+                f"  P{page} R{row} | {img_label} | {span} | 告警 {issue_count} 条",
+                *flags,
+            )
         else:
             print(f"  未定位 | {span} | 告警 {issue_count} 条")
 
@@ -876,14 +995,26 @@ def main():
     )
     report_cmd = actions.add_parser("report", help="查看逐页差异、复核进度与当前告警")
     report_cmd.add_argument("draft", type=Path)
+    report_cmd.add_argument("--summary", action="store_true")
+    report_cmd.add_argument("--previous", help="宿主上次记录的进度 token")
+    delivery = actions.add_parser(
+        "delivery", help="检查本轮实际发布的 GP 与草稿、验收凭据"
+    )
+    delivery.add_argument("draft", type=Path)
+    delivery.add_argument("output", type=Path)
+    delivery.add_argument("--run-id", help="可选，本轮 extract 的 run_id")
     check = actions.add_parser("check")
     check.add_argument("draft", type=Path)
     slc = actions.add_parser("slice", help="按页或小节范围局部读取精修稿")
     slc.add_argument("draft", type=Path)
+    slc.add_argument("--summary", action="store_true")
+    slc.add_argument("--offset", type=int, default=0)
+    slc.add_argument("--limit", type=int, default=6)
     slc_group = slc.add_mutually_exclusive_group()
     slc_group.add_argument("--page", type=int, help="只读取指定页码（1-based）的小节")
     slc_group.add_argument("--bars", help="只读取指定小节范围，如 1-15 或 5")
     ptc = actions.add_parser("patch", help="局部更新精修稿并校验本次涉及小节")
+    ptc.add_argument("--preview", action="store_true")
     ptc.add_argument("draft", type=Path)
     ptc.add_argument("patch_file", help="补丁 JSON 文件路径，或传 - 从标准输入读取")
     export = actions.add_parser("export")
@@ -1023,11 +1154,12 @@ def main():
             )
         (work / "review.tab.json").write_text(format_ai_json(current), encoding="utf-8")
         print_extract_index(work, raw)
+        print("run_id", json.loads((work / JOB).read_text(encoding="utf8"))["run_id"])
         print(work / "review.tab.json")
         return
     if args.action == "slice":
         draft = args.draft.resolve(strict=True)
-        cmd_slice(draft, args.page, args.bars)
+        cmd_slice(draft, args.page, args.bars, args.summary, args.offset, args.limit)
         return
     draft = args.draft.resolve(strict=True)
     marker = draft.parent / JOB
@@ -1038,7 +1170,7 @@ def main():
     ):
         marker.touch()
     if args.action == "patch":
-        cmd_patch(draft, args.patch_file, python, root, env)
+        cmd_patch(draft, args.patch_file, python, root, env, args.preview)
         return
 
     def capture(*cmd):
@@ -1053,7 +1185,60 @@ def main():
         return json.loads(result.stdout)
 
     digest = hashlib.sha256(draft.read_bytes()).hexdigest()
+    run_id = (
+        json.loads(marker.read_text(encoding="utf8")).get("run_id")
+        if marker.is_file() and not linked(marker)
+        else None
+    )
+    if args.action == "delivery":
+        record = draft.with_name("acceptance.json")
+        output = args.output.absolute()
+        if (
+            not record.is_file()
+            or linked(record)
+            or not output.is_file()
+            or linked(output)
+        ):
+            raise SystemExit("缺少本轮验收文件或实际 GP")
+        saved = json.loads(record.read_text(encoding="utf8"))
+        if (
+            saved.get("delivery") != "gp_read_back"
+            or saved.get("draft_sha256") != digest
+            or saved.get("run_id") != run_id
+            or (args.run_id and args.run_id != run_id)
+            or saved.get("output_path") != str(output.resolve())
+            or saved.get("output_sha256")
+            != hashlib.sha256(output.read_bytes()).hexdigest()
+            or saved.get("gp") != capture("annotate", output)
+        ):
+            raise SystemExit("成品与本轮凭据、路径、哈希或 GP 回读不匹配")
+        print(
+            json.dumps(
+                {
+                    "delivery": saved["delivery"],
+                    "run_id": run_id,
+                    "audition": saved["audition"],
+                    "verification": saved["verification"],
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
     report = capture("build", draft, "--report-json")
+    report["run_id"] = run_id
+    prior = draft.with_name("acceptance.json")
+    current = False
+    if prior.is_file() and not linked(prior):
+        try:
+            previous = json.loads(prior.read_text("utf8"))
+            current = (
+                previous.get("draft_sha256") == digest
+                and previous.get("run_id") == run_id
+                and previous.get("delivery") == "gp_read_back"
+            )
+        except (ValueError, OSError, AttributeError):
+            pass
+
     report["draft_sha256"] = digest
 
     def save_report():
@@ -1072,10 +1257,23 @@ def main():
             print(f"验收报告 {dest}")
 
     if args.action == "report":
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if current:
+            report["delivery"] = "recorded_check_with_delivery"
+            report["last_verification"] = previous.get("verification")
+        report["progress"] = assurance.progress(
+            json.loads(draft.read_text(encoding="utf-8-sig")), report, args.previous
+        )
+        print(
+            json.dumps(
+                assurance.summary(report) if args.summary else report,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     if report["issues"] or args.action == "check":
-        save_report()
+        if report["issues"] or not current:
+            save_report()
         run("build", draft, "--check", "--strict")
         return
     score = json.loads(draft.read_text(encoding="utf-8-sig"))
@@ -1105,17 +1303,34 @@ def main():
             raise ValueError("GP5 文件头校验失败")
         if fmt == "gp":
             report["gp"] = capture("annotate", product)
+            report["verification"] = assurance.inspect_delivery(
+                report["expect"], report["gp"]
+            )
+            if (
+                report["verification"]["route"]["status"] == "mismatch"
+                or report["gp"]["playback"] != report["simulation"]
+            ):
+                report["delivery"] = "route_mismatch"
+                save_report()
+                raise SystemExit("GP 回读与原谱预期或导出前模拟不符，未发布")
         if hashlib.sha256(draft.read_bytes()).hexdigest() != digest:
             raise SystemExit("复核过程中草稿有变化，请重新导出")
         dest = publish(product, output, numbered=args.output is None)
         report.update(
             file=dest.name,
+            output_path=str(dest.resolve()),
+            delivery="gp_read_back" if fmt == "gp" else "format_checked",
             mode=args.mode,
             format=fmt,
             output_sha256=hashlib.sha256(product.read_bytes()).hexdigest(),
         )
+        if hashlib.sha256(dest.read_bytes()).hexdigest() != report["output_sha256"]:
+            raise SystemExit("发布内容变化，未确认交付")
         save_report()
         if "gp" in report:
+            print(
+                "原图预期比对", json.dumps(report["verification"], ensure_ascii=False)
+            )
             g = report["gp"]
             print(
                 f"成品实测 {g['bars']} 小节，实际引用 {len(g['used_chords'])} 种和弦，延音连接 {g['ties']}，琶音 {g['arpeggios']}，歌词轨.行及小节 {g['lyric_bars']}。未试听。"

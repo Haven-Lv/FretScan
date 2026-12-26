@@ -224,6 +224,139 @@ def changes(a, b):
     }
 
 
+def visible_shape(value):
+    if not value:
+        return {}
+    fields = ("frets", "fingers", "base_fret", "barres")
+    shape = (
+        {k: value[k] for k in fields if k in value}
+        if isinstance(value, dict)
+        else {"frets": value}
+    )
+    if isinstance(shape.get("frets"), str):
+        shape["frets"] = [None if x.lower() == "x" else int(x) for x in shape["frets"]]
+    return shape
+
+
+def positions(data):
+    active = {}
+    out = {}
+    for i, bar in enumerate(data["bars"], 1):
+        for j, beat in enumerate(bar.get("beats", []), 1):
+            if beat.get("chord"):
+                active = visible_shape(
+                    beat
+                    if "frets" in beat
+                    else data.get("chords", {}).get(beat["chord"])
+                )
+            out[i, j] = active
+    return out
+
+
+def page_findings(data, previous, bars, related, layouts, shapes, old_shapes):
+    """Concrete review targets; never infer correctness from the majority."""
+    from .assurance import text_marks
+
+    result = []
+
+    def add(kind, bar, beat=None, **detail):
+        point = dict(
+            code=kind, bar=bar.get("bar"), row=bar.get("row"), beat=beat, **detail
+        )
+        result.append(dict(id=kind + "-" + stamp(point)[:10], **point))
+
+    for layout in layouts:
+        row = layout["row"]
+        current = [b["bar"] for b in bars if b.get("row") == row]
+        if layout["flags"] or layout["count"] != len(current):
+            add(
+                "BOUNDARY",
+                {"row": row},
+                source_count=layout["count"],
+                current=current,
+                flags=layout["flags"],
+            )
+    old_by_no = {b["bar"]: original for b, original in zip(bars, previous)}
+    for bar in bars:
+        i = bar["bar"]
+        beats = bar.get("beats", [])
+        events = music(bar)
+        numeric = sum(f.isdigit() for e in events for _, f in e[3])
+        crosses = sum(f == "x" for e in events for _, f in e[3])
+        densities = [len(ev[3]) for ev in events]
+        for j, beat in enumerate(beats, 1):
+            if (
+                beat.get("strum", "none") == "none"
+                and len(beats) >= 4
+                and densities[j - 1] >= 3
+                and max(densities[: j - 1] + densities[j:], default=0) <= 2
+                and numeric > crosses
+            ):
+                add("DENSE_ATTACK", bar, j, strings=notes(beat))
+            pairs = notes(beat)
+            current = shapes[i, j]
+            frets = current.get("frets", [])
+            if beat.get("strum", "none") == "none" and (
+                numeric > crosses
+                or (
+                    data.get("metadata", {}).get("tab_style") == "numeric"
+                    and crosses <= 2
+                )
+            ):
+                for st, fret in pairs:
+                    if fret == "x":
+                        string = int(st)
+                        add(
+                            "PLUCK_X",
+                            bar,
+                            j,
+                            string=string,
+                            resolved=frets[-string]
+                            if 1 <= string <= len(frets)
+                            else None,
+                        )
+            if beat.get("chord") and len(previous) == len(bars):
+                old = old_by_no.get(i, {}).get("beats", [])
+                if j <= len(old) and old[j - 1].get("chord"):
+                    before = old_shapes.get((old_by_no[i]["bar"], j), {})
+                    if (
+                        before
+                        and (
+                            old[j - 1].get("chord") != beat["chord"]
+                            or "frets" in old[j - 1]
+                            or "frets" in beat
+                        )
+                        and any(current.get(k) != v for k, v in before.items())
+                    ):
+                        add("DIAGRAM", bar, j, before=before, after=current)
+            for kind in text_marks(beat.get("text", "")):
+                if kind == "jump" and not bar.get("directions"):
+                    add("TEXT_JUMP", bar, j)
+                if kind == "let_ring" and "let_ring" not in str(beat.get("n", [])):
+                    add("TEXT_RING", bar, j)
+        for match in related.get(i, []):
+            ref = match["compare"][0]
+            other = music(data["bars"][ref - 1])
+            for tag, a, b, c, d in SequenceMatcher(
+                None, events, other, autojunk=False
+            ).get_opcodes():
+                if tag == "equal":
+                    continue
+                for delta in range(max(b - a, d - c)):
+                    x = events[a + delta] if a + delta < b else None
+                    y = other[c + delta] if c + delta < d else None
+                    add(
+                        "VARIANT",
+                        bar,
+                        a + delta + 1,
+                        compare=ref,
+                        compare_beat=c + delta + 1,
+                        here=x,
+                        there=y,
+                    )
+    return result
+
+
 def assess(data, initial):
     """Each receipt covers the actual page, its evidence and relevant global settings."""
     bars = data.get("bars", [])
@@ -239,6 +372,7 @@ def assess(data, initial):
     )
     if initial:
         original, current = by_page(initial), by_page(data)
+        active, prior = positions(data), positions(initial)
         rec = data["recognition"]
         base = stamp(initial)
         for p, row in enumerate(rec["pages"], 1):
@@ -249,6 +383,14 @@ def assess(data, initial):
             if related:
                 risks.add("VARIANT")
             shapes = chord_context(data, now)
+            # Include inherited voicings across page boundaries where they
+            # determine actual plucked pitches, even without a new chord label.
+            inherited = [
+                active[b["bar"], j]
+                for b in now
+                for j, v in enumerate(b.get("beats", []), 1)
+                if v.get("strum") or any(f == "x" for _, f in notes(v))
+            ]
             if any(k in chords for k in shapes):
                 risks.add("CHORD")
             if meta:
@@ -270,6 +412,41 @@ def assess(data, initial):
                 risks.add("NON_MUSIC")
             if not now and not row.get("non_music"):
                 risks.add("MISSING_PAGE")
+            layout = initial["recognition"]["pages"][p - 1].get("layout", [])
+            findings = page_findings(data, old, now, related, layout, active, prior)
+            if any(
+                r.get("kind") == "let_ring_throughout" for r in evidence
+            ) and not any(
+                "let_ring" in str(beat.get("n", []))
+                for bar in now
+                for beat in bar.get("beats", [])
+            ):
+                findings.append(dict(id=f"RING-{p}", code="RING_MISSING"))
+            for chord in sorted(shapes.keys() & chords.keys()):
+                before, after = chords[chord]
+                if before and visible_shape(before) != visible_shape(after):
+                    findings.append(
+                        dict(
+                            id="SHAPE-" + stamp([p, chord, before, after])[:10],
+                            code="SHAPE",
+                            chord=chord,
+                            before=before,
+                            after=after,
+                        )
+                    )
+            for mark in evidence:
+                if mark.get("kind") == "volta_candidate":
+                    findings.append(
+                        dict(id="VOLTA-" + stamp(mark)[:10], code="VOLTA", **mark)
+                    )
+            for item in findings:
+                risks.add(item["code"])
+            # Occurrence totals are display metadata. The referenced bar and
+            # compared musical events remain signed, including external changes.
+            effective = {
+                n: [{k: v for k, v in x.items() if k != "occurrences"} for x in group]
+                for n, group in related.items()
+            }
             receipt = stamp(
                 [
                     base,
@@ -278,13 +455,16 @@ def assess(data, initial):
                     row,
                     data.get("metadata", {}),
                     shapes,
-                    related,
+                    effective,
+                    findings,
+                    inherited,
                     rec.get("meter_reviewed"),
                 ]
             )[:20]
             saved = data.get("page_reviews", {}).get(str(p), {})
             confirmed = bool(
                 saved.get("receipt") == receipt
+                and valid_decisions(findings, saved.get("decisions", {}))
                 and saved.get("accept") == sorted(risks)
                 and str(saved.get("note", "")).strip()
             )
@@ -298,6 +478,9 @@ def assess(data, initial):
                     risks=sorted(risks),
                     changes=diff,
                     variants=related,
+                    findings=findings,
+                    decisions=saved.get("decisions", {}) if confirmed else {},
+                    layout=layout,
                     evidence=evidence,
                     uncertain_source_bars=uncertain,
                 )
@@ -329,8 +512,16 @@ def page_info(draft, data, page):
     }
 
 
+def valid_decisions(findings, decisions):
+    return (
+        isinstance(decisions, dict)
+        and set(decisions) == {item["id"] for item in findings}
+        and all(isinstance(v, str) and v.strip() for v in decisions.values())
+    )
+
+
 def confirm(draft, data, request):
-    if not isinstance(request, dict) or set(request) != {
+    if not isinstance(request, dict) or set(request) - {"decisions"} != {
         "page",
         "receipt",
         "accept",
@@ -354,6 +545,10 @@ def confirm(draft, data, request):
         raise ValueError(f"第 {p} 页须逐项核对并列出风险 {row['risks']}")
     if not isinstance(request["note"], str) or not request["note"].strip():
         raise ValueError("须记录对图依据或存疑位置")
+    if not valid_decisions(row["findings"], request.get("decisions", {})):
+        raise ValueError(
+            "请为当前页每条 findings.id 分别提供 decisions 对图说明，存疑项请注明位置"
+        )
     data.setdefault("page_reviews", {})[str(p)] = dict(request, accept=sorted(accept))
 
 

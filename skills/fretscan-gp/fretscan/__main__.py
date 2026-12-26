@@ -73,6 +73,31 @@ def _build(args):
 
         data = json.loads(args.input.read_text(encoding="utf-8-sig"))
         evidence = assess(data, baseline(args.input, data))
+        from .assurance import compare_route, validate, progress
+        from .exporters.audit import simulate
+
+        plan = data.get("expect", {})
+        validate(plan, len(data.get("bars", [])))
+        evidence["expect"] = plan
+        evidence["approximations"] = plan.get("approximations", [])
+        evidence["delivery"] = "not_exported"
+        try:
+            evidence["simulation"] = (
+                simulate(score.tracks[0].bars) if score.tracks else []
+            )
+            route = compare_route(plan.get("playback"), evidence["simulation"])
+            if route["status"] == "mismatch":
+                issues.append(
+                    dict(
+                        code="ROUTE_MISMATCH",
+                        bar=route["from_bar"],
+                        message=f"第 {route['visit']} 次经过该处，应到 {route['expected']}，实际 {route['actual']}",
+                    )
+                )
+            evidence["route"] = route
+        except ValueError as exc:
+            evidence["route"] = {"status": "invalid"}
+            issues.append(dict(code="INVALID_ROUTE", bar=None, message=str(exc)))
         missing = required(evidence)
         if missing:
             issues.append(dict(code="PAGE_REVIEW", bar=None, message=missing))
@@ -91,6 +116,7 @@ def _build(args):
                 initial_issues=len(data.get("review_issues", [])),
                 sources=score.recognition.get("sources", {}),
             )
+            evidence["progress"] = progress(data, evidence)
             print(json.dumps(evidence, ensure_ascii=False))
             return
     bars = [b for t in score.tracks for b in t.bars]

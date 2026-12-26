@@ -203,8 +203,12 @@ def resolve_marks(score):
         elif pending:
             pending.append(bar)
         if bar.repeat_end and pending:
-            for covered in pending:
-                covered.volta = [1]
+            if len(pending) > 1:
+                flag("volta_candidate", start=pending[0].index + 1, end=bar.index + 1)
+                # A short ending or shared passage can be intentional. Only
+                # carry across the immediately following closing bar as a draft.
+                if len(pending) == 2:
+                    bar.volta = [1]
             pending = []
         if not bar.beats:
             previous = None
