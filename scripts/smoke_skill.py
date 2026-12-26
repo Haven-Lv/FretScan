@@ -83,6 +83,12 @@ def smoke(archive):
             "test (2).gp",
         }:
             raise RuntimeError("Incorrect default export layout")
+        source = base / "FretScan导出" / "test.gp"
+        original = source.read_bytes()
+        run("inspect", str(source))
+        run("edit", str(source), str(base / "practice.gp"), "--mode", "practice")
+        run("inspect", str(base / "practice.gp"))
+        assert original == source.read_bytes()
         if before != marker.stat().st_mtime_ns:
             raise RuntimeError("Unexpected reinstall on second run")
 

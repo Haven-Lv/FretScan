@@ -29,10 +29,12 @@ def value(el, tag):
 
 def put(el, tag, text, cdata=False):
     old = child(el, tag)
+    if text is not None:
+        new = _add(el, tag, text, cd=cdata)
+        if old is not None:
+            el.insertBefore(new, old)
     if old is not None:
         el.removeChild(old)
-    if text is not None:
-        _add(el, tag, text, cd=cdata)
 
 
 def property_node(el, name):
@@ -80,15 +82,28 @@ def music(raw):
                 beat.remove(ch)
         return signature(beat), tuple(ns)
 
+    chord_names = [
+        {
+            item.get("id"): item.get("name")
+            for item in track.findall(
+                "Staves/Staff/Properties/Property[@name='DiagramCollection']/Items/Item"
+            )
+        }
+        for track in r.findall("Tracks/Track")
+    ]
     stream = []
     for m in r.findall("MasterBars/MasterBar"):
-        for ref in m.findtext("Bars").split():
+        for ti, ref in enumerate(m.findtext("Bars").split()):
             for v in bars[ref].findtext("Voices").split():
                 stream.append(
                     None
                     if v == "-1"
                     else tuple(
-                        event(beats[k]) for k in voices[v].findtext("Beats").split()
+                        (
+                            event(beats[k]),
+                            chord_names[ti].get(beats[k].findtext("Chord")),
+                        )
+                        for k in voices[v].findtext("Beats").split()
                     )
                 )
     for tag in ("MasterTrack", "Rhythms", "MasterBars", "Tracks"):
@@ -187,6 +202,7 @@ class Sheet:
     def annotate(self, edits):
         if not isinstance(edits, list) or not edits:
             raise ValueError("需要非空标注列表")
+        changed = set()
         for edit in edits:
             i, j = edit["bar"], edit["beat"]
             if not (1 <= i <= len(self.bars) and 1 <= j <= len(self.bars[i - 1])):
@@ -202,6 +218,10 @@ class Sheet:
                 "text",
             }:
                 raise ValueError("未知编辑字段")
+            if not set(edit) & {"text", "left", "right", "let_ring"}:
+                raise ValueError("没有可应用的标注")
+            if "left" in edit:
+                changed.add((i, j))
             if "text" in edit:
                 put(b, "FreeText", edit["text"], True)
             if set(edit) & {"left", "right", "let_ring"}:
@@ -223,9 +243,18 @@ class Sheet:
                             raise ValueError("空弦不能标左手按指")
                         put(n, tag, None if val is None else allowed[str(val)])
                 if "let_ring" in edit:
-                    if type(edit["let_ring"]) != bool:
+                    if not isinstance(edit["let_ring"], bool):
                         raise ValueError("let_ring 须为布尔值")
                     put(n, "LetRing", "" if edit["let_ring"] else None)
+
+        for i, j in changed:
+            fingers = {}
+            for n in self.bars[i - 1][j - 1][1]:
+                finger = value(n, "LeftFingering")
+                if finger:
+                    fret = pitch(n, self.strings)[1]
+                    if fingers.setdefault(finger, fret) != fret:
+                        raise ValueError(f"第 {i} 小节拍位 {j} 同指不能同时按不同品位")
 
 
 def read_gp(path):
@@ -236,8 +265,8 @@ def read_gp(path):
         ):
             raise ValueError("GP 内容重复或谱面过大")
         data = z.read(SCORE)
-        if re.search(rb"<!DOCTYPE|<!ENTITY", data, re.I):
-            raise ValueError("不支持 DTD")
+        if b"\0" in data or re.search(rb"<!DOCTYPE|<!ENTITY", data, re.I):
+            raise ValueError("仅支持无 DTD 的 UTF-8 谱面")
         return data
 
 
@@ -245,6 +274,8 @@ def rewrite(source, dest, track=1, mode="original", edits=None):
     raw = read_gp(source)
     sheet = Sheet(raw, track)
     messages = []
+    if mode == "practice" and edits and any("left" in e for e in edits):
+        raise ValueError("自动练习版会规划左手，请在副本上单独调整左手和相应提示")
     if mode != "original":
         from .fingering import teach
 
@@ -255,7 +286,7 @@ def rewrite(source, dest, track=1, mode="original", edits=None):
         raise ValueError("请选择教学模式或提供标注")
     for b in sheet.doc.getElementsByTagName("Beat"):
         if child(b, "Chord") is not None:
-            put(b, "Chord", value(b, "Chord"), True)
+            put(b, "Chord", value(b, "Chord").strip(), True)
     changed = sheet.doc.toxml(encoding="utf-8")
     stats = audit(changed)
     if music(raw) != music(changed):

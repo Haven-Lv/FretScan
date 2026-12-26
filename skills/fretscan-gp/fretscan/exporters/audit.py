@@ -214,6 +214,10 @@ def audit(raw, expected=None):
                         or int(prop(n, "Fret", "Fret")) != s.fret
                         or int(prop(n, "Midi", "Number"))
                         != t.sounding_midi(s.string, s.fret)
+                        or n.findtext("LeftFingering")
+                        != dict(zip("T1234", "PIMAC")).get(fx.left)
+                        or n.findtext("RightFingering")
+                        != (fx.right.upper() if fx.right else None)
                         or (n.find("LetRing") is not None) != fx.let_ring
                         or (
                             n.find("Properties/Property[@name='HopoOrigin']")

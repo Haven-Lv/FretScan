@@ -98,7 +98,6 @@ def make_chinese_pop_tab_png() -> bytes:
     f_title = _chinese_font(42)
     f_meta = _chinese_font(24)
     f_chord = _chinese_font(30)
-    f_sym = _chinese_font(32)
     f_lyric = _chinese_font(26)
 
     draw.text((780, 48), "青春民谣弹唱", font=f_title, anchor="mm", fill="#111111")

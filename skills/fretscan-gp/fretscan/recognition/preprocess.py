@@ -85,12 +85,12 @@ def merge_horizontal_lines(
         segs.sort()
         covered = 0.0
         cl, cr = segs[0]
-        for l, r in segs[1:]:
-            if l <= cr:
+        for left, r in segs[1:]:
+            if left <= cr:
                 cr = max(cr, r)
             else:
                 covered += cr - cl
-                cl, cr = l, r
+                cl, cr = left, r
         covered += cr - cl
         if covered >= span * 0.55:
             rows.append((y, a, b))

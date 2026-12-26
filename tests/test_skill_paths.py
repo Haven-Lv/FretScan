@@ -185,6 +185,34 @@ def test_slice_and_patch(score, tmp_path):
     sliced = json.loads(slc.stdout)
     assert sliced["selected_range"] == "1-2" and len(sliced["bars"]) == 2
 
+    # 插入漏识页，并在原页序内保存复核结论。
+    sparse = tmp_path / "sparse.tab.json"
+    bar = {"beats": [{"d": "1", "n": [[1, 0]]}]}
+    sparse.write_text(
+        json.dumps(
+            {
+                "bars": [dict(bar, page=1), dict(bar, page=3)],
+                "recognition": {
+                    "pages": [{}, {"expected": 2}, {}],
+                    "meter_conflict": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    missing = run_score("slice", str(sparse), "--page", "2")
+    assert json.loads(missing.stdout)["bars"] == []
+    correction = {
+        "replace_bars": {"page": 2, "bars": [bar]},
+        "review": {"pages": {"2": {"expected": 1}}, "meter_reviewed": True},
+    }
+    patched = run_score("patch", str(sparse), "-", stdin_text=json.dumps(correction))
+    assert patched.returncode == 0, patched.stderr
+    repaired = json.loads(sparse.read_text(encoding="utf-8"))
+    assert [b["page"] for b in repaired["bars"]] == [1, 2, 3]
+    assert repaired["recognition"]["meter_reviewed"]
+    assert repaired["recognition"]["pages"][1]["expected"] == 1
+
     # 非法补丁失败时必须回滚，不得损坏原稿。
     before = draft.read_text(encoding="utf-8")
     bad = run_score(

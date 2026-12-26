@@ -9,7 +9,15 @@ from ..models.chords import (
     pitch_class,
     resolve_score_pop_chords,
 )
-from ..models.score import Bar, BarWarning, Beat, DurationValue, ScoreDocument, Track
+from ..models.score import (
+    Bar,
+    BarWarning,
+    Beat,
+    DurationValue,
+    ScoreDocument,
+    Track,
+    TabNote,
+)
 
 
 def clean_xml(value: object) -> str:
@@ -72,9 +80,7 @@ def _chord_shape_issue(name: str, diagram) -> str | None:
         return None
     pcs = set(sounding)
     ref_pcs = {
-        (m + f) % 12
-        for m, f in zip(_OPEN_BASS_TO_TREBLE, ref.frets)
-        if f is not None
+        (m + f) % 12 for m, f in zip(_OPEN_BASS_TO_TREBLE, ref.frets) if f is not None
     }
     lowest = sounding[0]
     if "/" in key:

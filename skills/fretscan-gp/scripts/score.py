@@ -382,6 +382,8 @@ def cmd_slice(draft, page, bars_spec):
         "chords": data.get("chords", {}),
         "bars": [dict(bar, bar=i) for i, bar in picked],
     }
+    if data.get("recognition"):
+        out["recognition"] = data["recognition"]
     issues = [
         item
         for item in data.get("review_issues", [])
@@ -419,10 +421,21 @@ def cmd_patch(draft, patch_source, python, root, env):
     report = data.get("recognition", {})
     if report:
         for k in patch.get("metadata", {}):
-            if k in report["sources"]:
+            if k in report.setdefault("sources", {}):
                 report["sources"][k] = "manual"
         if "review" in patch:
+            report.setdefault("sources", {})
             review = patch["review"]
+            if not isinstance(review, dict) or set(review) - {
+                "meter_reviewed",
+                "pages",
+            }:
+                raise SystemExit("review 仅支持 meter_reviewed 与 pages")
+            if (
+                "meter_reviewed" in review
+                and type(review["meter_reviewed"]) is not bool
+            ):
+                raise SystemExit("meter_reviewed 必须是布尔值")
             if review.get("meter_reviewed") is True:
                 report["meter_reviewed"] = True
                 report["sources"]["meter"] = "manual"
@@ -432,14 +445,17 @@ def cmd_patch(draft, patch_source, python, root, env):
                     raise SystemExit("无效页号")
                 for name, value in fields.items():
                     if name == "expected":
-                        if type(value) != int or value < 1:
+                        if type(value) is not int or value < 1:
                             raise SystemExit("expected 须为正整数")
                     elif (
                         name not in ("non_music", "strings_reviewed")
-                        or type(value) != bool
+                        or type(value) is not bool
                     ):
                         raise SystemExit("无效复核字段")
                     report["pages"][i - 1][name] = value
+            summary_parts.append("分页与拍号复核")
+    elif "review" in patch:
+        raise SystemExit("草稿缺少 recognition 记录，无法复核")
     if "chords" in patch:
         if not isinstance(patch["chords"], dict):
             raise SystemExit("patch.chords 必须是对象")
@@ -1016,4 +1032,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(exc.returncode) from None

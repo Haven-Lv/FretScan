@@ -302,7 +302,7 @@ def _diagram(
             stringCount=len(d.frets),
             fretCount=5,
             baseFret=offset,
-            barStates=" ".join(["1"] * len(d.frets)),
+            barsStates=" ".join(["1"] * 5),
         )
         for i, f in enumerate(d.frets):
             if f is not None and f >= 0:
