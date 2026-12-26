@@ -30,9 +30,25 @@ class PageInput:
 
 
 def drawing_segments(drawings):
-    """统一直线与细矩形，返回两端坐标。"""
+    """统一直线、细矩形与实心细条路径，返回两端坐标。"""
     for path in drawings:
-        for kind, *args in path["items"]:
+        items = path["items"]
+        rect = path["rect"]
+        # Guitar Pro 等软件常以 4 条直线围出实心填充细条绘制符杠或小节线，统一压成中心单线避免重复计数。
+        if (
+            path.get("fill") is not None
+            and items
+            and all(it[0] in ("l", "re") for it in items)
+        ):
+            if rect.height <= 3.5 and rect.width > rect.height * 1.5:
+                y = (rect.y0 + rect.y1) / 2
+                yield rect.x0, y, rect.x1, y
+                continue
+            if rect.width <= 3.5 and rect.height > rect.width * 1.5:
+                x = (rect.x0 + rect.x1) / 2
+                yield x, rect.y0, x, rect.y1
+                continue
+        for kind, *args in items:
             if kind == "l":
                 a, b = args
                 yield a.x, a.y, b.x, b.y
@@ -46,13 +62,49 @@ def drawing_segments(drawings):
                     yield x, r.y0, x, r.y1
 
 
+def merge_horizontal_lines(
+    horizontal: list[tuple[float, float, float]], width: float
+) -> list[tuple[float, float, float]]:
+    """合并同一纵坐标上的共线水平线段，兼容在品位数字处断开的矢量弦线。"""
+    grouped: list[tuple[float, float, float, list[tuple[float, float]]]] = []
+    tol = width * 0.001
+    for y, left, right in sorted(horizontal):
+        if right - left <= 1.0:
+            continue
+        if grouped and y - grouped[-1][0] <= tol:
+            oy, oa, ob, segs = grouped[-1]
+            segs.append((left, right))
+            grouped[-1] = (oy, min(oa, left), max(ob, right), segs)
+        else:
+            grouped.append((y, left, right, [(left, right)]))
+    rows: list[tuple[float, float, float]] = []
+    for y, a, b, segs in grouped:
+        span = b - a
+        if span < width * 0.25:
+            continue
+        segs.sort()
+        covered = 0.0
+        cl, cr = segs[0]
+        for l, r in segs[1:]:
+            if l <= cr:
+                cr = max(cr, r)
+            else:
+                covered += cr - cl
+                cl, cr = l, r
+        covered += cr - cl
+        if covered >= span * 0.55:
+            rows.append((y, a, b))
+    return rows
+
+
 def is_vector_tab_page(page: fitz.Page) -> bool:
     width = page.cropbox.width
-    count = sum(
-        abs(x1 - x) >= width * 0.25 and abs(y1 - y) <= width * 0.001
+    horizontal = [
+        ((y + y1) / 2, min(x, x1), max(x, x1))
         for x, y, x1, y1 in drawing_segments(page.get_drawings())
-    )
-    if count < 6:
+        if abs(y1 - y) <= width * 0.001 and abs(x1 - x) > 1.0
+    ]
+    if len(merge_horizontal_lines(horizontal, width)) < 6:
         return False
     return (
         sum(

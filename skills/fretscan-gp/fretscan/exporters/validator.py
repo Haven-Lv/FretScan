@@ -108,6 +108,9 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
         leading_rest_bars = 0
         chord_bars = 0
         delayed_first_chord_bars = 0
+        pending_hopo: dict[int, tuple[Bar, Beat, TabNote]] = {}
+        pending_tie: dict[int, tuple[Bar, Beat, TabNote]] = {}
+        prev_beat_notes: dict[int, TabNote] = {}
         for bar in track.bars:
             bar.warnings[:] = [
                 w
@@ -125,6 +128,8 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     "HIGH_FRET_OUTLIER",
                     "CHORD_SHAPE_MISMATCH",
                     "ODD_TUPLET",
+                    "HOPO_NO_DESTINATION",
+                    "TIE_MISMATCH",
                 }
             ]
             expected, actual = bar.expected_quarter_beats(), bar.actual_quarter_beats()
@@ -221,11 +226,17 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                             beat_id=beat.id,
                         )
                     )
+                is_adjacent_two_string_x = (
+                    len(beat.notes) == 2
+                    and all(n.source_symbol == "pluck_x" for n in beat.notes)
+                    and abs(beat.notes[0].string - beat.notes[1].string) == 1
+                )
                 if (
                     not beat.is_rest
                     and beat.strum in {"down", "up"}
                     and 1 <= len(beat.notes) <= 2
                     and all(n.source_symbol != "strum" for n in beat.notes)
+                    and not is_adjacent_two_string_x
                 ):
                     bar.warnings.append(
                         BarWarning(
@@ -239,6 +250,7 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     and not beat.is_rest
                     and beat.strum == "none"
                     and 1 <= len(beat.notes) <= 2
+                    and not all(n.technique.tie_destination for n in beat.notes)
                 ):
                     bar.warnings.append(
                         BarWarning(
@@ -247,6 +259,78 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                             beat_id=beat.id,
                         )
                     )
+                # 校验击勾弦（H/P）与延音（tie_start/tie）在相邻拍上的同弦闭合关系
+                if beat.is_rest or not beat.notes:
+                    for s_no, (obar, obeat, _) in pending_hopo.items():
+                        obar.warnings.append(
+                            BarWarning(
+                                code="HOPO_NO_DESTINATION",
+                                message=f"第 {obar.index + 1} 小节第 {s_no} 弦的击/勾弦标记后紧跟休止符，缺少同弦目标音（h/p 应标在起始音上）",
+                                beat_id=obeat.id,
+                            )
+                        )
+                    pending_hopo.clear()
+                    for s_no, (obar, obeat, _) in pending_tie.items():
+                        obar.warnings.append(
+                            BarWarning(
+                                code="TIE_MISMATCH",
+                                message=f"第 {obar.index + 1} 小节第 {s_no} 弦的延音起点（tie_start）后紧跟休止符，未闭合到同弦延音终点",
+                                beat_id=obeat.id,
+                            )
+                        )
+                    pending_tie.clear()
+                    prev_beat_notes = {}
+                else:
+                    cur_by_str = {n.string: n for n in beat.notes}
+                    for s_no, (obar, obeat, _) in pending_hopo.items():
+                        if s_no not in cur_by_str:
+                            obar.warnings.append(
+                                BarWarning(
+                                    code="HOPO_NO_DESTINATION",
+                                    message=f"第 {obar.index + 1} 小节第 {s_no} 弦的击/勾弦标记在下一拍缺少同弦目标音（h/p 应标在起始音上）",
+                                    beat_id=obeat.id,
+                                )
+                            )
+                    for s_no, (obar, obeat, onote) in pending_tie.items():
+                        dest = cur_by_str.get(s_no)
+                        if dest is None or not dest.technique.tie_destination:
+                            obar.warnings.append(
+                                BarWarning(
+                                    code="TIE_MISMATCH",
+                                    message=f"第 {obar.index + 1} 小节第 {s_no} 弦的延音起点（tie_start）在下一拍缺少同弦 tie 终点",
+                                    beat_id=obeat.id,
+                                )
+                            )
+                        elif dest.fret != onote.fret:
+                            bar.warnings.append(
+                                BarWarning(
+                                    code="TIE_MISMATCH",
+                                    message=f"{label}第 {s_no} 弦延音终点（{dest.fret} 品）与起点（{onote.fret} 品）品位不一致，请核对和弦与弦范围",
+                                    beat_id=beat.id,
+                                )
+                            )
+                    for n in beat.notes:
+                        if n.technique.tie_destination and n.string not in pending_tie:
+                            prev_n = prev_beat_notes.get(n.string)
+                            if prev_n is None or prev_n.fret != n.fret:
+                                bar.warnings.append(
+                                    BarWarning(
+                                        code="TIE_MISMATCH",
+                                        message=f"{label}第 {n.string} 弦的延音终点（tie）缺少前一拍同弦同品位起点",
+                                        beat_id=beat.id,
+                                    )
+                                )
+                    pending_hopo = {
+                        n.string: (bar, beat, n)
+                        for n in beat.notes
+                        if n.technique.hammer_on or n.technique.pull_off
+                    }
+                    pending_tie = {
+                        n.string: (bar, beat, n)
+                        for n in beat.notes
+                        if n.technique.tie_origin
+                    }
+                    prev_beat_notes = cur_by_str
                 if (
                     track.tuning == _STD_TUNING
                     and beat.chord
@@ -309,6 +393,22 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                         beat_id=low[0],
                     )
                 )
+        for s_no, (obar, obeat, _) in pending_hopo.items():
+            obar.warnings.append(
+                BarWarning(
+                    code="HOPO_NO_DESTINATION",
+                    message=f"第 {obar.index + 1} 小节第 {s_no} 弦的击/勾弦标记在曲末缺少同弦目标音（h/p 应标在起始音上）",
+                    beat_id=obeat.id,
+                )
+            )
+        for s_no, (obar, obeat, _) in pending_tie.items():
+            obar.warnings.append(
+                BarWarning(
+                    code="TIE_MISMATCH",
+                    message=f"第 {obar.index + 1} 小节第 {s_no} 弦的延音起点（tie_start）在曲末未闭合",
+                    beat_id=obeat.id,
+                )
+            )
         total_bars = len(track.bars)
         if total_bars >= 8 and leading_rest_bars * 5 >= total_bars * 3:
             score.warnings.append(

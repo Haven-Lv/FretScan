@@ -175,7 +175,21 @@ def test_export_gp7_structure():
     assert root.findtext(".//Staff/Properties/Property[@name='CapoFret']/Fret") == "2"
     assert len(root.findall("MasterBars/MasterBar")) == 2
     beat = root.find("Beats/Beat")
-    assert beat.findtext("Chord") == "C"
+    chord_id = beat.findtext("Chord")
+    assert chord_id is not None and chord_id.isdigit()
+    items = root.findall(
+        ".//Property[@name='DiagramCollection']/Items/Item"
+    )
+    by_id = {it.attrib["id"]: it for it in items}
+    assert all(cid.isdigit() for cid in by_id)
+    assert by_id[chord_id].attrib["name"] == "C"
+    # 和弦语义元数据应反映真实根音与低音，不再写死为 C 大三和弦
+    bm_item = next(it for it in items if it.attrib["name"] == "Bm")
+    assert bm_item.find("Chord/KeyNote").attrib == {"step": "B", "accidental": "Natural"}
+    assert bm_item.find("Chord/Degree[@interval='Third']").attrib["alteration"] == "Minor"
+    gb_item = next(it for it in items if it.attrib["name"] == "G/B")
+    assert gb_item.find("Chord/KeyNote").attrib == {"step": "G", "accidental": "Natural"}
+    assert gb_item.find("Chord/BassNote").attrib == {"step": "B", "accidental": "Natural"}
     assert beat.findtext("Lyrics/Line") == "故"
     note_id = beat.findtext("Notes").split()[0]
     note = root.find(f"Notes/Note[@id='{note_id}']")
@@ -373,13 +387,17 @@ def test_export_directions_volta_staccato_lyrics_offset_and_multivoicing():
     assert root.findtext("Notes/Note/Accent") == "1"
     assert root.findtext("Tracks/Track/Lyrics/Line/Offset") == "1"
     assert root.findtext("Tracks/Track/Lyrics/Line/Text") == "晴 天 好"
-    # 多把位同名和弦的显示名应全部保持为 "G"，不带 "_2"
+    # 多把位同名和弦使用 0-based 整数 ID 区分，显示名保持原和弦名 "G"
     items = root.findall(
         ".//Property[@name='DiagramCollection']/Items/Item"
     )
     assert len(items) == 2
     assert {it.attrib["name"] for it in items} == {"G"}
-    assert {it.attrib["id"] for it in items} == {"G", "G_2"}
+    assert [it.attrib["id"] for it in items] == ["0", "1"]
+    beat_chord_ids = [
+        b.findtext("Chord") for b in root.findall("Beats/Beat") if b.find("Chord") is not None
+    ]
+    assert beat_chord_ids == ["1", "0"]
 
     # 2. GP5 验证
     gp5_bytes = export_gp5_bytes(doc)
@@ -401,3 +419,72 @@ def test_export_directions_volta_staccato_lyrics_offset_and_multivoicing():
     assert measures[2].find(".//direction-type/coda") is not None
     words = [w.text for w in measures[2].findall(".//direction-type/words")]
     assert "D.S. al Coda" in words
+
+
+def test_gp7_multitrack_part_configuration_and_hopo_boundary():
+    import base64
+    import struct
+    from fretscan.exporters.gp7_writer import _build_part_configuration
+
+    assert _build_part_configuration(1) == base64.b64decode(
+        "AAAAAgAAAAABAwAAAAABAwAAAAE="
+    )
+    doc = ScoreDocument(
+        metadata=ScoreMetadata(title="多轨测试", tempo=90),
+        tracks=[
+            Track(
+                name="主音",
+                bars=[
+                    Bar(
+                        index=0,
+                        beats=[
+                            Beat(
+                                chord="Em7",
+                                duration=DurationValue(base=4),
+                                notes=[
+                                    TabNote(
+                                        string=4,
+                                        fret=2,
+                                        technique=NoteTechnique(hammer_on=True),
+                                    )
+                                ],
+                            ),
+                            Beat(duration=DurationValue(base=4), is_rest=True),
+                            Beat(
+                                duration=DurationValue(base=2),
+                                notes=[TabNote(string=4, fret=4)],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            Track(
+                name="节奏",
+                bars=[
+                    Bar(
+                        index=0,
+                        beats=[
+                            Beat(
+                                chord="G",
+                                duration=DurationValue(base=1),
+                                strum="down",
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
+    gp7_bytes = export_gp7_bytes(doc)
+    # 导出不得污染原始对象上的和弦名称
+    assert doc.tracks[0].bars[0].beats[0].chord == "Em7"
+    with zipfile.ZipFile(io.BytesIO(gp7_bytes)) as zf:
+        root = ET.fromstring(zf.read("Content/score.gpif"))
+        pc = zf.read("Content/PartConfiguration")
+    assert struct.unpack_from(">I", pc, 0)[0] == 3
+    assert struct.unpack_from(">I", pc, 5)[0] == 2
+    # 中间隔了休止符，击弦不应误连到后续拍位
+    assert root.find("./Notes/Note/Properties/Property[@name='HopoOrigin']") is not None
+    assert (
+        root.find("./Notes/Note/Properties/Property[@name='HopoDestination']") is None
+    )

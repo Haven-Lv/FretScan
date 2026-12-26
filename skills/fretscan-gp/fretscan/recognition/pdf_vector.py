@@ -18,7 +18,7 @@ from ..models.score import (
     SourceBox,
     TabNote,
 )
-from .preprocess import PageInput, drawing_segments
+from .preprocess import PageInput, drawing_segments, merge_horizontal_lines
 
 
 @dataclass
@@ -59,7 +59,7 @@ def parse_metadata_from_lines(lines: list[str]) -> dict:
         for key, pattern in {
             "tempo": r"(?:bpm|速度|♩|♪|(?<!\d)=)\s*[:=]?\s*(\d{2,3})(?!\d)",
             "time_signature": r"(?<!\d)(\d{1,2})\s*/\s*(16|8|4|2)(?!\d)",
-            "capo": r"(?:capo|变调夹\s*夹?|夹)\s*[:=]?\s*([一二三四五六七八九十]|\d{1,2})",
+            "capo": r"(?:capo(?:\s+fret)?|变调夹\s*夹?|夹)\s*[:=]?\s*([一二三四五六七八九十]|\d{1,2})",
             "key_signature": r"(?:选调|调性|key|1\s*=)\s*[:=]?\s*([A-G][#b♯♭]?m?)",
             "original_key": r"原调\s*[:=]?\s*([A-G][#b♯♭]?m?)",
             "artist": r"^(?:演唱|歌手|原唱|作者|词曲|作曲|artist\b|by\b)\s*:?\s*(.+)",
@@ -165,15 +165,7 @@ def _tokens(page):
 
 
 def _systems(horizontal, width):
-    rows = []
-    for y, left, right in sorted(horizontal):
-        if right - left < width * 0.25:
-            continue
-        if rows and y - rows[-1][0] <= width * 0.001:
-            old, a, b = rows.pop()
-            rows.append((old, min(a, left), max(b, right)))
-        else:
-            rows.append((y, left, right))
+    rows = merge_horizontal_lines(horizontal, width)
     for n in (6, 4):
         systems = []
         i = 0
@@ -241,7 +233,28 @@ def _diagram(token, top, gap, vertical, horizontal, dots, tokens):
     return None
 
 
-def _quantize(bar, xs, right, vertical, horizontal, bottom, gap):
+_SMUFL_FLAGS = {
+    "\ue240": 8,
+    "\ue241": 8,
+    "\ue242": 16,
+    "\ue243": 16,
+    "\ue244": 32,
+    "\ue245": 32,
+}
+_SMUFL_DOT = "\ue1e7"
+
+
+def _quantize(
+    bar,
+    xs,
+    right,
+    vertical,
+    horizontal,
+    bottom,
+    gap,
+    flags=(),
+    aug_dots=(),
+):
     stems = [
         (x, b) for x, a, b in vertical if a <= bottom + gap and b >= bottom + 1.4 * gap
     ]
@@ -257,7 +270,23 @@ def _quantize(bar, xs, right, vertical, horizontal, bottom, gap):
                 and abs(y - b) < 1.6 * gap
                 and x_start - 0.3 * gap <= sx <= r + 0.3 * gap
             }
-            known[i] = DurationValue(base=4 << min(2, len(beams)))
+            base = 4 << min(2, len(beams))
+            if not beams and flags:
+                matched_flags = [
+                    fbase
+                    for fx, fy, fbase in flags
+                    if -0.25 * gap <= fx - sx <= 1.25 * gap
+                    and abs(fy - b) <= 1.8 * gap
+                ]
+                if matched_flags:
+                    base = max(matched_flags)
+            dot_count = sum(
+                1
+                for dx, dy in aug_dots
+                if 0.05 * gap <= dx - sx <= 1.35 * gap
+                and bottom + 0.3 * gap <= dy <= b + 0.9 * gap
+            )
+            known[i] = DurationValue(base=base, dots=min(2, dot_count))
     missing = [i for i in range(len(xs)) if i not in known]
     remaining = bar.expected_quarter_beats() - sum(
         d.to_fraction() for d in known.values()
@@ -352,6 +381,8 @@ def _extract_system(
             arrows.append((x, head))
         elif (
             overlap >= 0.75 * (bottom - top)
+            and a <= top + 0.45 * g
+            and bottom - 0.45 * g <= b <= bottom + 0.45 * g
             and x - cuts[-1] > 0.55 * g
             and right - x > 0.55 * g
         ):
@@ -361,8 +392,16 @@ def _extract_system(
     modifiers = []
     chords = []
     lyrics = []
+    flags = []
+    aug_dots = []
     for t in tokens:
         if not left - g <= t.x <= right + g:
+            continue
+        if t.text in _SMUFL_FLAGS and bottom <= t.y <= below:
+            flags.append((t.x, t.y, _SMUFL_FLAGS[t.text]))
+            continue
+        if t.text == _SMUFL_DOT and bottom <= t.y <= below:
+            aug_dots.append((t.x, t.y))
             continue
         if above <= t.y < top - 0.45 * g:
             if key := normalize_chord_name(t.text):
@@ -377,6 +416,15 @@ def _extract_system(
             string = min(range(len(ys)), key=lambda i: abs(t.y - ys[i])) + 1
             if t.text in ("↑", "↓"):
                 arrows.append((t.x, "down" if t.text == "↑" else "up"))
+            elif (harm := re.fullmatch(r"<(\d{1,2})>", t.text)) and int(harm[1]) <= 24:
+                note = TabNote(
+                    string=string,
+                    fret=int(harm[1]),
+                    source_symbol="number",
+                    technique=NoteTechnique(harmonic="natural"),
+                    bbox=box(t.rect),
+                )
+                events.append((t.x, note, None))
             elif t.text in ("×", "x", "X") or (
                 t.text.isdecimal() and int(t.text) <= 24
             ):
@@ -460,7 +508,17 @@ def _extract_system(
         for t in lyrics:
             if start <= t.x < end:
                 nearest(t.x).lyric += t.text
-        _quantize(bar, xs, end, vertical, horizontal, bottom, g)
+        _quantize(
+            bar,
+            xs,
+            end,
+            vertical,
+            horizontal,
+            bottom,
+            g,
+            flags=[(fx, fy, fb) for fx, fy, fb in flags if start <= fx < end],
+            aug_dots=[(dx, dy) for dx, dy in aug_dots if start <= dx < end],
+        )
 
 
 def extract_vector_pdf_page(

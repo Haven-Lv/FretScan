@@ -80,6 +80,90 @@ def test_main_verse_and_metadata(monkeypatch):
     ) == {"title": "成都", "artist": "赵雷"}
 
 
+def test_lyrics_english_and_noise_filtering(monkeypatch):
+    # 1. 纯和弦行、曲式标记与说唱 X/0 节奏不得误识为歌词
+    monkeypatch.setattr(
+        r,
+        "_text",
+        lambda gray: [
+            (10, 10, 40, 35, "Em"),
+            (50, 10, 110, 35, "Cmai7"),
+            (120, 10, 170, 35, "D/#F"),
+            (180, 10, 220, 35, "D.S"),
+            (230, 10, 320, 35, "XXXXOXXX"),
+            (330, 10, 390, 35, "27iii."),
+        ],
+    )
+    assert r._lyrics(None) == []
+
+    # 2. 中英文混排保留英文整词，并将粘连简谱的超高框（如 "1但"）按底边对齐回主歌词行
+    monkeypatch.setattr(
+        r,
+        "_text",
+        lambda gray: [
+            (10, 100, 90, 136, "多爱一天"),
+            (100, 30, 130, 136, "1但"),
+            (140, 100, 220, 136, "还是说了"),
+            (230, 102, 310, 136, "ohbyebye"),
+            (10, 210, 50, 232, "Cadd9"),
+        ],
+    )
+    tokens = [tok for _, tok in r._lyrics(None)]
+    assert tokens == ["多", "爱", "一", "天", "但", "还", "是", "说", "了", "ohbyebye"]
+
+    # 3. 连续首字母大写的英文唱名按音节拆分
+    monkeypatch.setattr(
+        r,
+        "_text",
+        lambda gray: [
+            (10, 100, 180, 130, "ReSolSolSi"),
+            (200, 100, 260, 130, "bye"),
+        ],
+    )
+    assert [tok for _, tok in r._lyrics(None)] == ["Re", "Sol", "Sol", "Si", "bye"]
+
+
+def test_five_fret_chord_diagram_not_shifted():
+    # 常见 5 品（6 条等距横线）和弦图不应被裁掉顶部琴枕导致所有品位减 1
+    g = 18
+    ink = np.zeros((160, 120), np.uint8)
+    xs = [20 + i * 12 for i in range(6)]
+    ys = [30 + j * 15 for j in range(6)]
+    for x in xs:
+        cv2.line(ink, (x, ys[0]), (x, ys[-1]), 255, 1)
+    for y in ys:
+        cv2.line(ink, (xs[0], y), (xs[-1], y), 255, 1)
+    # 按 G 和弦 (320033) 在第 2、3 品格打圆点
+    for s_idx, fret in ((0, 3), (1, 2), (4, 3), (5, 3)):
+        cy = (ys[fret - 1] + ys[fret]) // 2
+        cv2.circle(ink, (xs[s_idx], cy), 4, 255, -1)
+    diagrams = list(r._detect_chord_diagrams(ink, g, 255 - ink))
+    assert len(diagrams) == 1
+    assert diagrams[0][1] == [3, 2, 0, 0, 3, 3]
+
+
+def test_rhythm_top_edge_stub_not_treated_as_dot():
+    # 6 弦字符下脚跨节奏区顶边连入下方时不得误判为附点；独立悬空圆点即使紧贴顶边仍须保留
+    g = 20
+    bottom = 10
+    a = round(bottom + 0.25 * g)  # 15
+    ink = np.zeros((80, 140), np.uint8)
+    for sx in (20, 60, 100):
+        ink[a + 8 : a + 34, sx : sx + 2] = 255
+    ink[a + 32 : a + 35, 20:102] = 255  # 八分音符单连杠
+    # 第 1 个音符右侧：从 6 弦 (bottom+1) 连续延伸穿入节奏区顶边的字符残脚 -> 不是附点
+    ink[bottom + 1 : a + 3, 27:32] = 255
+    # 第 2 个音符右侧：位于 a-1..a+4 但与 6 弦间留有白隙的独立圆点 -> 是合法附点
+    ink[a - 1 : a + 4, 67:72] = 255
+    bar = Bar(index=0, beats=[r.Beat(), r.Beat(), r.Beat()])
+    r._rhythm(bar, [21, 61, 101], 130, ink, bottom, g)
+    assert [(b.duration.base, b.duration.dots) for b in bar.beats] == [
+        (8, 0),
+        (8, 1),
+        (8, 0),
+    ]
+
+
 def test_stem_digit_and_diagram_mask(monkeypatch):
     ink = np.zeros((130, 120), np.uint8)
     ink[30:49, 20] = 255

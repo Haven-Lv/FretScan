@@ -283,3 +283,49 @@ def test_slice_and_patch(score, tmp_path):
         ),
     )
     assert conflict.returncode != 0
+
+
+def test_verify_rejects_non_integer_chord_ids_and_mismatch(score, tmp_path):
+    import zipfile
+    from fretscan.exporters import export_gp7_bytes
+    from fretscan.models.ai_format import ai_dict_to_score
+
+    data = {
+        "chords": {"G": "320003", "D/F#": "200232"},
+        "bars": [
+            {
+                "meter": "4/4",
+                "beats": [
+                    {"d": "2", "chord": "G", "strum": "down"},
+                    {"d": "2", "chord": "D/#F", "strum": "up"},
+                ],
+            }
+        ],
+    }
+    good = tmp_path / "good.gp"
+    good.write_bytes(export_gp7_bytes(ai_dict_to_score(data)))
+    score.verify(good, data)
+
+    # 篡改为字符串和弦 ID 时，verify 必须报错拦截
+    bad_str = tmp_path / "bad_str.gp"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(bad_str, "w") as dst:
+        for info in src.infolist():
+            raw = src.read(info.filename)
+            if info.filename == "Content/score.gpif":
+                raw = raw.replace(b'id="0"', b'id="G"').replace(
+                    b"<![CDATA[0]]>", b"<![CDATA[G]]>"
+                )
+            dst.writestr(info, raw)
+    with pytest.raises(ValueError, match="非整数"):
+        score.verify(bad_str, data)
+
+    # 篡改 Beat 引用让所有和弦塌缩为 ID 0 时，verify 必须报错拦截
+    bad_collapse = tmp_path / "bad_collapse.gp"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(bad_collapse, "w") as dst:
+        for info in src.infolist():
+            raw = src.read(info.filename)
+            if info.filename == "Content/score.gpif":
+                raw = raw.replace(b"<![CDATA[1]]>", b"<![CDATA[0]]>")
+            dst.writestr(info, raw)
+    with pytest.raises(ValueError, match="不匹配"):
+        score.verify(bad_collapse, data)

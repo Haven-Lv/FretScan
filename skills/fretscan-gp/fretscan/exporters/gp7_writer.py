@@ -3,10 +3,12 @@
 from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
+import re
 import struct
 from xml.dom.minidom import Document, Element
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from ..models.chords import normalize_chord_name
 from ..models.score import Beat, ChordDiagram, ScoreDocument, TabNote, Track
 from .validator import clean_xml, key_info, prepare_score
 
@@ -55,9 +57,58 @@ def _instrument_meta(t: Track) -> tuple[str, str, int, str]:
     return ("Steel Guitar", "steelGuitar", 1, "Guitar")
 
 
+def _build_part_configuration(track_count: int) -> bytes:
+    """按音轨数生成 GP7/GP8 PartConfiguration（默认每轨同时开启标准谱与六线谱）。"""
+    count = max(1, track_count)
+    buf = bytearray(struct.pack(">I", count + 1))
+    # 视图 0：多轨总谱视图
+    buf.append(0)
+    buf.extend(struct.pack(">I", count))
+    buf.extend([3] * count)
+    # 视图 1..N：单轨视图
+    for _ in range(count):
+        buf.append(0)
+        buf.extend(struct.pack(">I", 1))
+        buf.append(3)
+    # 单轨激活单轨视图（与旧固定字节一致），多轨默认总谱视图
+    buf.extend(struct.pack(">I", 1 if count == 1 else 0))
+    return bytes(buf)
+
+
 _CONFIG = {
-    "PartConfiguration": "AAAAAgAAAAABAwAAAAABAwAAAAE=",
     "LayoutConfiguration": "AAAABAAA//8=",
+}
+_CHORD_META_RE = re.compile(r"^([A-G][#b]?)([^/]*)(?:/([A-G][#b]?))?$")
+_ACCIDENTAL_MAP = {"": "Natural", "#": "Sharp", "b": "Flat"}
+_CHORD_DEGREES: dict[str, tuple[tuple[str, str], ...]] = {
+    "": (("Third", "Major"), ("Fifth", "Perfect")),
+    "m": (("Third", "Minor"), ("Fifth", "Perfect")),
+    "7": (("Third", "Major"), ("Fifth", "Perfect"), ("Seventh", "Minor")),
+    "maj7": (("Third", "Major"), ("Fifth", "Perfect"), ("Seventh", "Major")),
+    "m7": (("Third", "Minor"), ("Fifth", "Perfect"), ("Seventh", "Minor")),
+    "sus2": (("Second", "Major"), ("Fifth", "Perfect")),
+    "sus4": (("Fourth", "Perfect"), ("Fifth", "Perfect")),
+    "add9": (("Third", "Major"), ("Fifth", "Perfect"), ("Ninth", "Major")),
+    "dim": (("Third", "Minor"), ("Fifth", "Diminished")),
+    "aug": (("Third", "Major"), ("Fifth", "Augmented")),
+    "5": (("Fifth", "Perfect"),),
+    "6": (("Third", "Major"), ("Fifth", "Perfect"), ("Sixth", "Major")),
+    "m6": (("Third", "Minor"), ("Fifth", "Perfect"), ("Sixth", "Major")),
+    "9": (
+        ("Third", "Major"),
+        ("Fifth", "Perfect"),
+        ("Seventh", "Minor"),
+        ("Ninth", "Major"),
+    ),
+    "m9": (
+        ("Third", "Minor"),
+        ("Fifth", "Perfect"),
+        ("Seventh", "Minor"),
+        ("Ninth", "Major"),
+    ),
+    "dim7": (("Third", "Minor"), ("Fifth", "Diminished"), ("Seventh", "Diminished")),
+    "m7b5": (("Third", "Minor"), ("Fifth", "Diminished"), ("Seventh", "Minor")),
+    "7sus4": (("Fourth", "Perfect"), ("Fifth", "Perfect"), ("Seventh", "Minor")),
 }
 _VALUES = {
     1: "Whole",
@@ -160,37 +211,136 @@ def _automation(parent: Element, kind: str, index: int, value: str) -> None:
         _add(a, k, v, cd=k == "Value" and kind == "Sound")
 
 
-def _diagram(items: Element, key: str, d: ChordDiagram) -> None:
-    item = _add(items, "Item", id=key, name=d.name)
-    offset = d.base_fret - 1
-    diagram = _add(
-        item,
-        "Diagram",
-        stringCount=len(d.frets),
-        fretCount=5,
-        baseFret=offset,
-        barStates=" ".join(["1"] * len(d.frets)),
+def _chord_harmonic_meta(
+    name: str,
+) -> tuple[tuple[str, str], tuple[str, str], tuple[tuple[str, str], ...]] | None:
+    key = normalize_chord_name(name)
+    if not key:
+        return None
+    match = _CHORD_META_RE.fullmatch(key)
+    if not match:
+        return None
+    root, quality, bass = match.groups()
+    degrees = _CHORD_DEGREES.get(quality)
+    if degrees is None:
+        return None
+    key_note = (root[0], _ACCIDENTAL_MAP[root[1:]])
+    bass_raw = bass or root
+    bass_note = (bass_raw[0], _ACCIDENTAL_MAP[bass_raw[1:]])
+    return key_note, bass_note, degrees
+
+
+def _diagram_signature(display_name: str, d: ChordDiagram | None) -> tuple:
+    if d is None:
+        return (display_name, None)
+    return (
+        display_name,
+        tuple(-1 if f is None else f for f in d.frets),
+        d.base_fret,
+        tuple(d.barres),
     )
-    for i, f in enumerate(d.frets):
-        if f is not None and f >= 0:
-            rel_fret = 0 if f == 0 else max(0, f - offset)
-            _add(diagram, "Fret", string=i, fret=rel_fret)
-    fingers = _add(diagram, "Fingering")
-    for i, f in enumerate(d.frets):
-        if f in d.barres and f > 0:
-            _add(fingers, "Position", finger="Index", string=i, fret=max(1, f - offset))
-    for prop_name in ("ShowName", "ShowDiagram", "ShowFingering"):
-        prop_el = _add(diagram, "Property", name=prop_name, type="bool")
-        prop_el.setAttribute("value", "true")
-    chord_meta = _add(diagram, "Chord")
-    _add(chord_meta, "KeyNote", step="C", accidental="Natural")
-    _add(chord_meta, "BassNote", step="C", accidental="Natural")
-    _add(chord_meta, "Degree", interval="Third", alteration="Major", omitted="false")
-    _add(chord_meta, "Degree", interval="Fifth", alteration="Perfect", omitted="false")
+
+
+def _build_track_diagrams(
+    score: ScoreDocument, t: Track
+) -> tuple[list[tuple[str, str, ChordDiagram | None]], dict[int, str]]:
+    """为单条音轨建立 0-based 整数和弦 ID 表及 Beat->ID 映射，不修改原 Beat.chord。"""
+    entries: list[tuple[str, str, ChordDiagram | None]] = []
+    sig_to_id: dict[tuple, str] = {}
+    name_to_diagram: dict[str, ChordDiagram] = {}
+
+    def register(display_name: str, d: ChordDiagram | None) -> str:
+        sig = _diagram_signature(display_name, d)
+        if sig in sig_to_id:
+            return sig_to_id[sig]
+        cid = str(len(entries))
+        sig_to_id[sig] = cid
+        entries.append((cid, display_name, d))
+        return cid
+
+    for name, d in score.chords.items():
+        if len(d.frets) != t.string_count:
+            continue
+        display_name = d.name or name
+        register(display_name, d)
+        name_to_diagram.setdefault(name, d)
+        name_to_diagram.setdefault(display_name, d)
+        norm = normalize_chord_name(name)
+        if norm:
+            name_to_diagram.setdefault(norm, d)
+
+    beat_chord_ids: dict[int, str] = {}
+    for measure in t.bars:
+        for beat in measure.beats:
+            if not beat.chord and not beat.chord_diagram:
+                continue
+            display_name = beat.chord or beat.chord_diagram.name
+            d = beat.chord_diagram
+            if d is not None and len(d.frets) != t.string_count:
+                d = None
+            if d is None:
+                d = name_to_diagram.get(display_name)
+                if d is None:
+                    norm = normalize_chord_name(display_name)
+                    if norm:
+                        d = name_to_diagram.get(norm)
+            beat_chord_ids[id(beat)] = register(display_name, d)
+
+    return entries, beat_chord_ids
+
+
+def _diagram(
+    items: Element, cid: str, display_name: str, d: ChordDiagram | None
+) -> None:
+    item = _add(items, "Item", id=cid, name=display_name)
+    if d is not None:
+        offset = d.base_fret - 1
+        diagram = _add(
+            item,
+            "Diagram",
+            stringCount=len(d.frets),
+            fretCount=5,
+            baseFret=offset,
+            barStates=" ".join(["1"] * len(d.frets)),
+        )
+        for i, f in enumerate(d.frets):
+            if f is not None and f >= 0:
+                rel_fret = 0 if f == 0 else max(0, f - offset)
+                _add(diagram, "Fret", string=i, fret=rel_fret)
+        fingers = _add(diagram, "Fingering")
+        for i, f in enumerate(d.frets):
+            if f in d.barres and f > 0:
+                _add(
+                    fingers,
+                    "Position",
+                    finger="Index",
+                    string=i,
+                    fret=max(1, f - offset),
+                )
+        for prop_name in ("ShowName", "ShowDiagram", "ShowFingering"):
+            prop_el = _add(diagram, "Property", name=prop_name, type="bool")
+            prop_el.setAttribute("value", "true")
+    meta = _chord_harmonic_meta(display_name)
+    if meta is not None:
+        key_note, bass_note, degrees = meta
+        chord_meta = _add(item, "Chord")
+        _add(chord_meta, "KeyNote", step=key_note[0], accidental=key_note[1])
+        _add(chord_meta, "BassNote", step=bass_note[0], accidental=bass_note[1])
+        for interval, alteration in degrees:
+            _add(
+                chord_meta,
+                "Degree",
+                interval=interval,
+                alteration=alteration,
+                omitted="false",
+            )
 
 
 def _track(
-    parent: Element, t: Track, index: int, chords: dict[str, ChordDiagram]
+    parent: Element,
+    t: Track,
+    index: int,
+    diagrams: list[tuple[str, str, ChordDiagram | None]],
 ) -> None:
     inst_name, inst_type, icon_id, tuning_inst = _instrument_meta(t)
     track = _add(parent, "Track", id=index)
@@ -275,9 +425,8 @@ def _track(
     _prop(p, "TuningFlat")
     for kind in ("DiagramCollection", "DiagramWorkingSet"):
         items = _prop(p, kind, "Items")
-        for key, d in chords.items():
-            if len(d.frets) == t.string_count:
-                _diagram(items, key, d)
+        for cid, display_name, d in diagrams:
+            _diagram(items, cid, display_name, d)
     sound = _add(_add(track, "Sounds"), "Sound")
     name, path = f"Track_{index}_Initial", f"Midi/{t.instrument_program}"
     for k, v in (("Name", name), ("Label", name), ("Path", path), ("Role", "Factory")):
@@ -352,11 +501,13 @@ def _beat(
     t: Track,
     b: Beat,
     pending: set[int],
+    beat_chord_ids: dict[int, str],
 ) -> None:
     beat = _add(parent, "Beat", id=len(parent.childNodes))
     _add(beat, "Dynamic", b.dynamic.upper())
-    if b.chord:
-        _add(beat, "Chord", b.chord, cd=True)
+    chord_id = beat_chord_ids.get(id(b))
+    if chord_id is not None:
+        _add(beat, "Chord", chord_id, cd=True)
     if b.strum.startswith("arpeggio"):
         _add(beat, "Arpeggio", b.strum.split("_")[-1].capitalize())
     d = b.duration
@@ -374,12 +525,15 @@ def _beat(
     if b.text:
         _add(beat, "FreeText", b.text, cd=True)
     ids = []
+    # 击勾弦落点仅作用于紧邻下一拍的同弦音符，避免跨越休止或无关拍位错误连接。
+    next_pending: set[int] = set()
     for n in b.notes:
         ids.append(str(len(notes.childNodes)))
         _note(notes, t, n, n.string in pending)
-        pending.discard(n.string)
         if n.technique.hammer_on or n.technique.pull_off:
-            pending.add(n.string)
+            next_pending.add(n.string)
+    pending.clear()
+    pending.update(next_pending)
     if ids:
         _add(beat, "Notes", " ".join(ids))
     p = _add(beat, "Properties")
@@ -437,24 +591,10 @@ def _gpif(score: ScoreDocument) -> bytes:
         _add(root, k)
         for k in ("Tracks", "MasterBars", "Bars", "Voices", "Beats", "Notes", "Rhythms")
     )
+    track_chord_maps: list[dict[int, str]] = []
     for i, t in enumerate(score.tracks):
-        # 同名和弦可能出现多个把位，独立 ID 保留每拍原图，但显示名称保持原和弦名。
-        diagrams = dict(score.chords)
-        for measure in t.bars:
-            for beat in measure.beats:
-                if not beat.chord or not beat.chord_diagram:
-                    continue
-                display_name = beat.chord
-                key = display_name
-                suffix = 1
-                while key in diagrams and diagrams[key] != beat.chord_diagram:
-                    suffix += 1
-                    key = f"{display_name}_{suffix}"
-                diagram = beat.chord_diagram
-                if diagram.name != display_name:
-                    diagram = diagram.model_copy(update={"name": display_name})
-                diagrams[key] = diagram
-                beat.chord = key
+        diagrams, beat_chord_ids = _build_track_diagrams(score, t)
+        track_chord_maps.append(beat_chord_ids)
         _track(tracks, t, i, diagrams)
     refs = {}
     pending = [set() for _ in score.tracks]
@@ -498,7 +638,7 @@ def _gpif(score: ScoreDocument) -> bytes:
             voice = _add(voices, "Voice", id=idx)
             start = len(beats.childNodes)
             for b in t.bars[i].beats:
-                _beat(beats, notes, rhythms, refs, t, b, pending[j])
+                _beat(beats, notes, rhythms, refs, t, b, pending[j], track_chord_maps[j])
             _add(
                 voice, "Beats", " ".join(map(str, range(start, len(beats.childNodes))))
             )
@@ -506,6 +646,7 @@ def _gpif(score: ScoreDocument) -> bytes:
 
 
 def export_gp7_bytes(score: ScoreDocument) -> bytes:
+    prepared = prepare_score(score)
     stream = BytesIO()
     with ZipFile(stream, "w") as z:
 
@@ -516,9 +657,13 @@ def export_gp7_bytes(score: ScoreDocument) -> bytes:
         write("VERSION", b"7.0")
         write("Content/", b"")
         write("Content/BinaryStylesheet", _build_binary_stylesheet())
+        write(
+            "Content/PartConfiguration",
+            _build_part_configuration(len(prepared.tracks)),
+        )
         for key, value in _CONFIG.items():
             write("Content/" + key, b64decode(value))
-        write("Content/score.gpif", _gpif(prepare_score(score)))
+        write("Content/score.gpif", _gpif(prepared))
     return stream.getvalue()
 
 

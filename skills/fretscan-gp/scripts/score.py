@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import time
 import uuid
 import subprocess
@@ -602,21 +603,134 @@ def print_extract_index(work, raw):
             print(f"  未定位 | {span} | 告警 {issue_count} 条")
 
 
+def _norm_chord_label(name):
+    text = (name or "").strip().replace("♯", "#").replace("♭", "b")
+    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"(^|/)([#b])([A-Ga-g])", lambda m: f"{m[1]}{m[3].upper()}{m[2]}", text)
+    if text:
+        text = text[0].upper() + text[1:]
+    return text.lower()
+
+
 def verify(path, score):
     with zipfile.ZipFile(path) as archive:
         if archive.testzip() is not None:
             raise ValueError("GP 压缩包校验失败")
         root = ET.fromstring(archive.read("Content/score.gpif"))
-    bars = root.findall("./MasterBars/MasterBar")
+        part_cfg = archive.read("Content/PartConfiguration")
+    master_bars = root.findall("./MasterBars/MasterBar")
     tracks = root.findall("./Tracks/Track")
-    notes = root.findall("./Notes/Note")
-    if not bars or not notes or len(tracks) != 1 + len(score.get("extra_tracks", [])):
+    bars_map = {el.attrib.get("id"): el for el in root.findall("./Bars/Bar")}
+    voices_map = {el.attrib.get("id"): el for el in root.findall("./Voices/Voice")}
+    beats_map = {el.attrib.get("id"): el for el in root.findall("./Beats/Beat")}
+    notes_map = {el.attrib.get("id"): el for el in root.findall("./Notes/Note")}
+    rhythms_map = {el.attrib.get("id"): el for el in root.findall("./Rhythms/Rhythm")}
+    expected_tracks = 1 + len(score.get("extra_tracks", []))
+    if not master_bars or not notes_map or len(tracks) != expected_tracks:
         raise ValueError("导出音轨或音符异常")
-    if [b.findtext("Time") for b in bars] != [
+    if [b.findtext("Time") for b in master_bars] != [
         b.get("meter", "4/4") for b in score["bars"]
     ]:
         raise ValueError("导出的小节数量或拍号与精修稿不一致")
-    print(f"GP 回读通过，{len(tracks)} 轨，{len(bars)} 小节，{len(notes)} 个音符")
+    # 校验 PartConfiguration 视图与音轨数一致
+    if len(part_cfg) < 10:
+        raise ValueError("PartConfiguration 数据截断")
+    view_count = struct.unpack_from(">I", part_cfg, 0)[0]
+    first_view_tracks = struct.unpack_from(">I", part_cfg, 5)[0]
+    if view_count != len(tracks) + 1 or first_view_tracks != len(tracks):
+        raise ValueError("PartConfiguration 与音轨数量不一致")
+    # 逐轨校验和弦集合必须为非负整数 ID，且两套集合与弦数一致
+    track_diagrams = []
+    for t_idx, track in enumerate(tracks):
+        pitches = (
+            track.findtext("./Staves/Staff/Properties/Property[@name='Tuning']/Pitches")
+            or ""
+        ).split()
+        collections = {}
+        for kind in ("DiagramCollection", "DiagramWorkingSet"):
+            items = track.findall(
+                f"./Staves/Staff/Properties/Property[@name='{kind}']/Items/Item"
+            )
+            mapping = {}
+            for item in items:
+                cid = item.attrib.get("id", "")
+                if not re.fullmatch(r"\d+", cid):
+                    raise ValueError(
+                        f"第 {t_idx + 1} 轨 {kind} 存在非整数和弦 ID：{cid!r}"
+                    )
+                if cid in mapping:
+                    raise ValueError(f"第 {t_idx + 1} 轨 {kind} 存在重复和弦 ID：{cid}")
+                diag = item.find("Diagram")
+                if diag is not None and pitches:
+                    sc = diag.attrib.get("stringCount")
+                    if sc != str(len(pitches)):
+                        raise ValueError(
+                            f"第 {t_idx + 1} 轨和弦 {item.attrib.get('name')} 弦数与音轨不符"
+                        )
+                mapping[cid] = item.attrib.get("name", "")
+            collections[kind] = mapping
+        if collections["DiagramCollection"] != collections["DiagramWorkingSet"]:
+            raise ValueError(
+                f"第 {t_idx + 1} 轨 DiagramCollection 与 DiagramWorkingSet 不一致"
+            )
+        track_diagrams.append(collections["DiagramCollection"])
+    # 校验 MasterBar -> Bar -> Voice -> Beat -> Rhythm/Note/Chord 引用完整性与和弦名称还原
+    resolved_chords = [[] for _ in tracks]
+    for mb in master_bars:
+        bar_ids = (mb.findtext("Bars") or "").split()
+        if len(bar_ids) != len(tracks):
+            raise ValueError("MasterBar 与音轨数量不匹配")
+        for t_idx, bar_id in enumerate(bar_ids):
+            bar_el = bars_map.get(bar_id)
+            if bar_el is None:
+                raise ValueError(f"缺失 Bar 引用：{bar_id}")
+            for voice_id in (bar_el.findtext("Voices") or "").split():
+                if voice_id == "-1":
+                    continue
+                voice_el = voices_map.get(voice_id)
+                if voice_el is None:
+                    raise ValueError(f"缺失 Voice 引用：{voice_id}")
+                for beat_id in (voice_el.findtext("Beats") or "").split():
+                    beat_el = beats_map.get(beat_id)
+                    if beat_el is None:
+                        raise ValueError(f"缺失 Beat 引用：{beat_id}")
+                    rhythm_el = beat_el.find("Rhythm")
+                    if rhythm_el is None or rhythm_el.attrib.get("ref") not in rhythms_map:
+                        raise ValueError(f"Beat {beat_id} 缺失有效 Rhythm 引用")
+                    for note_id in (beat_el.findtext("Notes") or "").split():
+                        if note_id not in notes_map:
+                            raise ValueError(f"Beat {beat_id} 缺失 Note 引用：{note_id}")
+                    chord_el = beat_el.find("Chord")
+                    if chord_el is not None:
+                        cid = (chord_el.text or "").strip()
+                        if not re.fullmatch(r"\d+", cid):
+                            raise ValueError(f"Beat {beat_id} 存在非整数和弦引用：{cid!r}")
+                        if cid not in track_diagrams[t_idx]:
+                            raise ValueError(
+                                f"Beat {beat_id} 引用了不存在的和弦 ID：{cid}"
+                            )
+                        resolved_chords[t_idx].append(track_diagrams[t_idx][cid])
+    source_tracks = [score, *score.get("extra_tracks", [])]
+    for t_idx, src_track in enumerate(source_tracks):
+        src_chords = [
+            b["chord"]
+            for bar in src_track.get("bars", [])
+            for b in bar.get("beats", [])
+            if b.get("chord")
+        ]
+        gp_chords = resolved_chords[t_idx]
+        if len(src_chords) != len(gp_chords):
+            raise ValueError(
+                f"第 {t_idx + 1} 轨导出和弦引用数（{len(gp_chords)}）与精修稿（{len(src_chords)}）不一致"
+            )
+        for src_name, gp_name in zip(src_chords, gp_chords):
+            if _norm_chord_label(src_name) != _norm_chord_label(gp_name):
+                raise ValueError(
+                    f"第 {t_idx + 1} 轨导出和弦名称不匹配：原稿 {src_name}，导出 {gp_name}"
+                )
+    print(
+        f"GP 回读通过，{len(tracks)} 轨，{len(master_bars)} 小节，{len(notes_map)} 个音符"
+    )
 
 
 def main():

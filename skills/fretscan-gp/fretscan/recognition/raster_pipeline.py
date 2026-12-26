@@ -429,9 +429,9 @@ def _detect_chord_diagrams(ink_strip, g, gray=None):
         ys = _grid_axis(hmask[y : y + h, x : x + w], 1)
         if len(ys) < 3:
             continue
-        # 从底边往上取连续等距品线，排除一排空弦圈。
+        # 从底边往上取连续等距品线（支持常见 4 品 5 线与 5 品 6 线和弦图），排除上方非等距空弦圈。
         while len(ys) > 3 and (
-            len(ys) > 5
+            len(ys) > 6
             or ys[1] - ys[0] < 0.8 * np.median(np.diff(ys))
             or np.std(np.diff(ys)) > 0.2 * np.mean(np.diff(ys))
         ):
@@ -601,29 +601,107 @@ def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None):
     return sorted(hits, key=lambda hit: hit[0]), boxes
 
 
+_LYRIC_NON_WORD_RE = re.compile(
+    r"^(?:d\.?s\.?|d\.?c\.?|ds|dc|fine|coda|tocoda|segno|tab|capo|bpm|p\.?m\.?|rit\.?|n\.?c\.?|nc)$",
+    re.I,
+)
+_RAP_RHYTHM_RE = re.compile(r"^[xXoO0>|/\\.\s-]+$")
+_JIANPU_NOISE_RE = re.compile(r"^[0-9iIl#b♭♯.\-\[\]()/\\\s>]+$")
+_LYRIC_TOKEN_RE = re.compile(
+    r"[一-鿿]|[A-Z][a-z]+(?:'[a-z]+)?|[A-Za-z]+(?:'[A-Za-z]+)?"
+)
+
+
+def _is_chord_like_token(token: str) -> bool:
+    if normalize_chord_name(token):
+        return True
+    # 兼容 OCR 常把 maj 识别成 mai（如 Cmai7）的和弦名。
+    fixed = re.sub(r"mai", "maj", token, flags=re.I)
+    return fixed != token and normalize_chord_name(fixed) is not None
+
+
+def _is_lyric_box(word: str) -> bool:
+    text = unicodedata.normalize("NFKC", word).strip()
+    if not text:
+        return False
+    if re.search("[一-鿿]", text):
+        return True
+    if not re.search("[A-Za-z]", text):
+        return False
+    if is_section_label(text):
+        return False
+    if _RAP_RHYTHM_RE.fullmatch(text) or _JIANPU_NOISE_RE.fullmatch(text):
+        return False
+    parts = [p.strip(".,:;!?()[]") for p in text.split() if p.strip(".,:;!?()[]")]
+    if not parts:
+        return False
+    if all(_LYRIC_NON_WORD_RE.fullmatch(p) or _is_chord_like_token(p) for p in parts):
+        return False
+    return True
+
+
 def _lyrics(gray, x0=0, boxes=None):
-    words = [
-        ((y + b) / 2, b - y, x, r, word)
+    raw_words = [
+        ((y + b) / 2, b - y, x, r, b, word)
         for x, y, r, b, word in (_text(gray) if boxes is None else boxes)
-        if re.search("[一-鿿]", word)
+        if _is_lyric_box(word)
     ]
+    if not raw_words:
+        return []
+    heights = [w[1] for w in raw_words]
+    median_h = float(np.median(heights))
+    # 过滤简谱区被误认成汉字或字母的小符号。
+    words = [w for w in raw_words if w[1] >= 0.55 * median_h]
     if not words:
         return []
-    median_h = np.median([w[1] for w in words])
-    # 过滤简谱区被误认成汉字的小符号。
-    words = [w for w in words if w[1] >= 0.55 * median_h]
-    threshold = 0.65 * median_h
-    first = []
-    for word in sorted(words):
-        if first and word[0] - np.mean([w[0] for w in first]) > threshold:
+    # 若某框因上下粘连简谱而异常偏高（如 "i等"、"1但"），改按底边对齐回真实歌词行。
+    normalized = [
+        (b - median_h / 2 if h > 1.85 * median_h else cy, h, x, r, word)
+        for cy, h, x, r, b, word in words
+    ]
+    threshold = max(0.65 * median_h, 1.0)
+    rows: list[list[tuple]] = []
+    for item in sorted(normalized, key=lambda w: w[0]):
+        if rows and abs(item[0] - np.mean([w[0] for w in rows[-1]])) <= threshold:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    chosen = None
+    for row in rows:
+        has_cjk = any(re.search("[一-鿿]", w[4]) for w in row)
+        if has_cjk:
+            chosen = row
             break
-        first.append(word)
-    return sorted(
-        (x0 + x + (r - x) * (i + 0.5) / len(word), c)
-        for _, _, x, r, word in first
-        for i, c in enumerate(word)
-        if "一" <= c <= "鿿"
-    )
+        # 纯英文行要求具备足够的字母/单词证据，避免孤立误识字符充当歌词。
+        en_tokens = [
+            m.group(0)
+            for w in row
+            for m in _LYRIC_TOKEN_RE.finditer(unicodedata.normalize("NFKC", w[4]))
+        ]
+        if len(en_tokens) >= 2 or sum(len(t) for t in en_tokens) >= 3:
+            chosen = row
+            break
+    if not chosen:
+        return []
+    result = []
+    for _, _, x, r, word in chosen:
+        text = unicodedata.normalize("NFKC", word)
+        total = max(1, len(text))
+        for m in _LYRIC_TOKEN_RE.finditer(text):
+            token = m.group(0)
+            if not re.search("[一-鿿]", token):
+                if (
+                    _LYRIC_NON_WORD_RE.fullmatch(token)
+                    or _RAP_RHYTHM_RE.fullmatch(token)
+                    or _JIANPU_NOISE_RE.fullmatch(token)
+                ):
+                    continue
+                if len(token) == 1 and re.search("[一-鿿]", text):
+                    # 忽略与汉字混在同框中的孤立简谱字母残影（如 "i等" 中的 "i"）。
+                    continue
+            pos = (m.start() + m.end()) / 2
+            result.append((x0 + x + (r - x) * pos / total, token))
+    return sorted(result, key=lambda item: item[0])
 
 
 def _wing_direction(crop, g):
@@ -944,7 +1022,12 @@ def _rhythm(bar, xs, end, ink, bottom, g, votes=None):
     dots = [
         (x + w / 2, y + h / 2)
         for x, y, w, h, area in _components(band)
-        if 0.10 * g <= w <= 0.45 * g
+        if not (
+            y == 0
+            and a > bottom + 1
+            and ink[bottom + 1 : a, x : x + w].any(axis=1).all()
+        )
+        and 0.10 * g <= w <= 0.45 * g
         and 0.10 * g <= h <= 0.45 * g
         and 0.55 <= w / h <= 1.75
         and area > 0.5 * w * h
@@ -1213,13 +1296,14 @@ def recognize_raster_page(
             ):
                 lyric_end = lyric_top + (bands[-2][1] + bands[-1][0]) // 2
         elif below - bottom > 9 * g:
-            # 简谱区的数字、连线可能被识别为汉字。仅在汉字集中于下方时单独读歌词带。
+            # 简谱区的数字、连线可能被识别为汉字，且偶发上下粘连成超高框；
+            # 仅采信正常字高汉字的最小纵坐标，避免被粘连超高框误拉低，也避免被更下方附加文字拉高跳过真歌词。
             probe = gray[lyric_top:lyric_end, x0:x1]
             words = list(_text(probe))
             centers = [
                 (y + b) / 2
                 for _, y, _, b, word in words
-                if re.search("[一-鿿]", word) and b - y >= 0.85 * g
+                if re.search("[一-鿿]", word) and 0.85 * g <= b - y <= 3.6 * g
             ]
             if centers and min(centers) > 4.8 * g:
                 lyric_top = round(bottom + 5.4 * g)
@@ -1340,7 +1424,17 @@ def recognize_raster_page(
                     beat.chord_diagram = diagram
             for cx, c in lyrics:
                 if lyric_start <= cx < end:
-                    nearest(cx).lyric += c
+                    target = nearest(cx)
+                    if (
+                        target.lyric
+                        and target.lyric[-1].isascii()
+                        and target.lyric[-1].isalpha()
+                        and c[0].isascii()
+                        and c[0].isalpha()
+                    ):
+                        target.lyric += " " + c
+                    else:
+                        target.lyric += c
             result.rhythm[bar.index] = _rhythm(
                 bar, xs, end, ink, bottom, g, result.meter_votes
             )

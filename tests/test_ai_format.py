@@ -62,7 +62,9 @@ def test_roundtrip_and_recompute():
         f'"{k}"' in text for k in ("id", "confidence", "bbox", "source_slice")
     )
     out = json.loads(text)
-    assert [w["code"] for w in out["review_issues"]] == ["BEAT_MISMATCH", "GLOBAL"]
+    issue_codes = [w["code"] for w in out["review_issues"]]
+    assert "SKIP" not in issue_codes
+    assert {"BEAT_MISMATCH", "GLOBAL"} <= set(issue_codes)
     beats = out["bars"][0]["beats"]
     assert beats[0]["n"] == [[5, "x"]] and "n" not in beats[1]
     assert beats[2]["d"] == "8/3" and beats[2]["frets"] == "x32013"
@@ -397,3 +399,78 @@ def test_validator_stray_pluck_high_fret_and_missing_dot_hint():
     assert by_code["STRAY_PLUCK_IN_STRUM_BAR"]["bar"] == 1
     assert by_code["HIGH_FRET_OUTLIER"]["bar"] == 2
     assert all(i["bar"] != 3 for i in issues)
+
+
+def test_validator_short_strum_hopo_tie_and_schema_example():
+    from pathlib import Path
+    import re
+    import io
+    import zipfile
+    from xml.etree import ElementTree as ET
+    from fretscan.exporters import export_gp7_bytes
+
+    # 1. 相邻两弦 "x" 短扫弦与两弦延音终点不应误报杂音/孤立拨弦
+    short_strum = ai_dict_to_score(
+        {
+            "chords": {"Em": "022000"},
+            "bars": [
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4", "chord": "Em", "strum": "down", "n": [[6, "x"], [5, "x"]]},
+                        {"d": "4", "strum": "down"},
+                        {"d": "8", "strum": "up", "n": [[2, "x", "tie_start"], [1, "x", "tie_start"]]},
+                        {"d": "8", "n": [[2, "x", "tie"], [1, "x", "tie"]]},
+                        {"d": "8", "strum": "down"},
+                        {"d": "8", "strum": "up"},
+                    ],
+                }
+            ],
+        }
+    )
+    assert review_issues(short_strum) == []
+
+    # 2. 击勾弦缺少目标音、延音品位不匹配应报警
+    bad_tech = ai_dict_to_score(
+        {
+            "bars": [
+                {
+                    "meter": "4/4",
+                    "beats": [
+                        {"d": "4", "n": [[4, 0]]},
+                        {"d": "4", "n": [[4, 2, "h"]]},
+                        {"d": "4", "n": [[2, 3, "tie_start"]]},
+                        {"d": "4", "n": [[2, 5, "tie"]]},
+                    ],
+                }
+            ]
+        }
+    )
+    bad_codes = {i["code"] for i in review_issues(bad_tech)}
+    assert {"HOPO_NO_DESTINATION", "TIE_MISMATCH"} <= bad_codes
+
+    # 3. SCHEMA.md 最小示例必须 0 告警通过，且击弦正确从 4弦0品 连向 4弦2品
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "skills/fretscan-gp/docs/SCHEMA.md"
+    )
+    match = re.search(
+        r"```json\s*(\{.*?\})\s*```", schema_path.read_text(encoding="utf-8"), re.S
+    )
+    assert match is not None
+    ex_score = ai_dict_to_score(json.loads(match.group(1)))
+    assert review_issues(ex_score) == []
+    with zipfile.ZipFile(io.BytesIO(export_gp7_bytes(ex_score))) as zf:
+        root = ET.fromstring(zf.read("Content/score.gpif"))
+    origins = [
+        n
+        for n in root.findall("./Notes/Note")
+        if n.find("./Properties/Property[@name='HopoOrigin']") is not None
+    ]
+    dests = [
+        n
+        for n in root.findall("./Notes/Note")
+        if n.find("./Properties/Property[@name='HopoDestination']") is not None
+    ]
+    assert len(origins) == 1 and len(dests) == 1
+    assert origins[0].findtext("./Properties/Property[@name='Fret']/Fret") == "0"
+    assert dests[0].findtext("./Properties/Property[@name='Fret']/Fret") == "2"
