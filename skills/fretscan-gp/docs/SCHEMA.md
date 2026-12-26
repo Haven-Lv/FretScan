@@ -1,6 +1,6 @@
 # `fretscan-ai-v1` 精修格式速查
 
-仅用于编辑 `review.tab.json`。`review_issues` 是初识快照，校验与编译时会忽略并重新计算。
+主要用于编辑 `review.tab.json`。`review_issues` 是初识快照，校验与编译时会忽略并重新计算。
 
 ## 最小示例
 
@@ -77,3 +77,19 @@
 | `beats[].chord` | 和弦变化时填写（兼容 `D/F#` 与 `D/#F`）；单拍指法不同于顶层 `chords` 时加 `"frets": "x30003"` 覆盖。**禁止**残留 `Chord1` 等匿名占位名 |
 | `beats[].strum` | 扫弦/琶音（按演奏方向）：`"down"`（下扫，对应六线谱 `↑`）、`"up"`（上扫，对应 `↓`）、`"arpeggio_down"`、`"arpeggio_up"`；全弦扫弦省略 `n` 由编译自动按和弦生成；低音或高音**短扫弦**可同时保留 `strum` 并显式列出覆盖弦的 `"x"`（如低音三弦 `{"d": "8", "strum": "down", "n": [[6, "x"], [5, "x"], [4, "x"]]}`） |
 | `beats[].lyric` / `text` / `dynamic` | 本拍歌词、可选文字注释与力度（`"ppp"`～`"fff"`） |
+
+## 分页复核和原生 GP 标注
+
+识别稿的 `recognition.pages` 按原页顺序记录检测结果，`recognition.sources` 记录参数来源。用 `slice --page N` 检查缺页，必要时通过 `replace_bars` 的 `page` 插入整页。识别数量与原图不符时先修正小节。原图明确支持调整预期值、确认弦数或拍号，或整页确实无谱时，才在 `patch` 中提交对应项。下例的各项均可单独使用。
+
+```json
+{"review":{"pages":{"2":{"non_music":true},"3":{"expected":8,"strings_reviewed":true}},"meter_reviewed":true}}
+```
+
+在草稿中，`chords` 可以包含 `"C":{"frets":"x32010","fingers":[null,3,2,0,1,0]}`。两列都按低音到高音排列。指号为 1–4 或显式指定的 `"T"`，空弦和禁弹弦用 0 或 null。拍内可写 `"lyrics":["第一行","第二行"]`，最多五行，若保留 `lyric` 须与第一行一致。音符可写 `[2,1,"lh:1 rh:i let_ring"]`。这些扩展以原生 GP 输出为准。
+
+已有 GP 用 `edit --edits 标注.json` 传入 UTF-8 数组。音轨只用命令行参数 `--track` 指定。练习版自动规划左手，与手工 `left` 互斥。音轨、小节、拍位和弦号均从 1 开始，拍位按该小节的事件顺序计数，包含休止符。1 弦为最高音弦。仅指定文字时省略 string。left 为 1–4 或 "T"，right 为 p/i/m/a/c，指号或文字用 null 清除，let_ring 用 true/false。text 替换该拍原有文字。默认模式仅做指定编辑。
+
+```json
+[{"bar":1,"beat":1,"string":2,"left":1,"right":"i","let_ring":true},{"bar":1,"beat":2,"text":"松食指"}]
+```

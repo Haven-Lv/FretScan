@@ -1,5 +1,23 @@
 # FretScan 命令行与开发指南
 
+## 用独立 Skill 处理原生 GP
+
+在仓库根目录运行下列命令。已安装的独立 Skill 可直接使用包内 `scripts/score.py`。第一次运行需要安装依赖。
+
+```bash
+python skills/fretscan-gp/scripts/score.py inspect "原谱.gp"
+python skills/fretscan-gp/scripts/score.py edit "原谱.gp" --mode chord
+python skills/fretscan-gp/scripts/score.py edit "原谱.gp" --mode practice --track 1
+python skills/fretscan-gp/scripts/score.py edit "原谱.gp" --edits "标注.json"
+python skills/fretscan-gp/scripts/score.py export "review.tab.json" --mode practice
+```
+
+- `inspect` 检查结构并给出小节播放顺序，覆盖常见反复、跳房子和单次 D.C./D.S. 跳转。多重跳转等复杂曲式仍需人工核对。
+- `export` 默认原谱模式 `original`。对已有 GP 使用 `edit` 默认模式时需提供手工标注。默认在原件旁另存，遇重名加序号，显式指定已存在的输出路径会中止。
+- `chord` 给已有和弦图加指号。`practice` 从实际弦品规划左手动作，优先保留可延续的按指，必要时提示横按。起手图只表示局部按法。结果中的 `review` 列出需核对的位置。请从原件分别生成各版。
+- 教学版支持原生 `.gp`，每轨一个谱表，目标轨 4–8 弦且单声部。音轨从 1 开始编号。手工指号、延音和多行歌词见[字段速查](../skills/fretscan-gp/docs/SCHEMA.md)。
+- 识别图片或 PDF 时可给 `extract` 添加 `--strings 4` 或 `--strings 6` 指定弦数，`--dpi 300` 调整栅格化分辨率，`--alternate "2=page2.png"` 指定同一页的备用图。查看 `recognition.pages` 和 `recognition.sources` 核对缺页、短尾行、弦数与参数来源。详见[精修流程](../skills/fretscan-gp/SKILL.md)。
+
 ## 主要特性
 
 - **一首歌支持多图拼接与 PDF 分流**
@@ -64,7 +82,7 @@ python -m fretscan convert tab.png -o song.musicxml
 
 ```bash
 python scripts/package_skill.py v0.8.1
-python scripts/smoke_skill.py dist/fretscan-gp-v0.8.2.zip
+python scripts/smoke_skill.py dist/fretscan-gp-v0.9.0.zip
 ```
 
 ## 运行测试

@@ -1,7 +1,7 @@
 interface:
   display_name: "FretScan 吉他谱转 GP"
-  short_description: "自动识别吉他谱图片，对照原图逐小节精修并导出 Guitar Pro 文件"
-  default_prompt: "请用 $fretscan-gp 识别这些吉他谱图片，按原图精修、复核并导出 .gp 文件。"
+  short_description: "将吉他谱图片和 PDF 精修为 GP，或为已有 GP 另存和弦与逐拍指法版"
+  default_prompt: "请用 $fretscan-gp 将图片或 PDF 对图精修后导出 .gp，已有 GP 则按要求另存指法版。"
 
 policy:
   allow_implicit_invocation: true

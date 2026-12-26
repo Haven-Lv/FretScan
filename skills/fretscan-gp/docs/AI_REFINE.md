@@ -1,5 +1,7 @@
 # FretScan AI 精修与一键编译 GP 指南
 
+已有原生 `.gp` 可直接用 `scripts/score.py inspect` 和 `edit` 另存标注版。识别结果导出与现有文件编辑均可选择 `chord` 或 `practice`，参数见 [Skill 说明](../SKILL.md) 和 [字段速查](SCHEMA.md)。
+
 面对排版复杂、有水印或字体缺字（如 `☒`）的吉他谱图片 / PDF，推荐采用 **「本地快速初识 → AI 对照原图精修 JSON → 命令行一键编译为 `.gp` / `.gp5` / `.musicxml`」** 的协作流程。
 
 相比让 AI 直接手改上万行 `.musicxml` 或二进制 `.gp5`，编辑 `fretscan-ai-v1` 精简 JSON 有三个明显优势：
