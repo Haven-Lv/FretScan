@@ -1,5 +1,26 @@
 # FretScan 命令行与开发指南
 
+## 从识别稿到验收报告
+
+在独立 Skill 根目录下操作。首次 `extract` 会打印实际工作目录，以下用 `work` 表示。不要覆盖 `raw.tab.json`。
+
+```bash
+python scripts/score.py extract "练习.pdf" --work work
+python scripts/score.py slice work/review.tab.json --page 1
+python scripts/score.py patch work/review.tab.json changes.json
+python scripts/score.py slice work/review.tab.json --page 1
+python scripts/score.py patch work/review.tab.json confirm.json
+python scripts/score.py report work/review.tab.json
+python scripts/score.py check work/review.tab.json
+python scripts/score.py export work/review.tab.json
+```
+
+每页独立执行读图、修订、确认三个步骤。无需修改时直接对照当前页确认。文件名 `changes.json` 和 `confirm.json` 代表调用方提供的补丁，也可用 `-` 从标准输入读取，格式见[确认示例](../skills/fretscan-gp/docs/SCHEMA.md#每页都要留下可复查的记录)。
+
+- `slice --page` 返回当前页的 `review_page`，只有分页读取会给出复核码。`--bars` 用于局部查询。改动会使受影响页面的旧码失效。
+- `report` 打印当前差异和复核状态。`check` 和 `export` 对识别任务强制检查，更新工作目录的 `acceptance.json`。导出原生 GP 后报告的 `gp` 字段来自成品回读。报告含本地校对信息，随工作目录保留。
+- 仅程序能明确判定的结构错误必须修复。近似乐句的差别可能是有意变奏，跳房子和括号延音只作识别建议。已有 GP 的 `inspect` 与手工独立 JSON 不要求补录原图分页记录。
+
 ## 用独立 Skill 处理原生 GP
 
 在仓库根目录运行下列命令。已安装的独立 Skill 可直接使用包内 `scripts/score.py`。第一次运行需要安装依赖。
@@ -82,7 +103,7 @@ python -m fretscan convert tab.png -o song.musicxml
 
 ```bash
 python scripts/package_skill.py v0.8.1
-python scripts/smoke_skill.py dist/fretscan-gp-v0.9.0.zip
+python scripts/smoke_skill.py dist/fretscan-gp-v0.10.0.zip
 ```
 
 ## 运行测试

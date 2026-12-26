@@ -62,6 +62,7 @@ class NoteTechnique(BaseModel):
 
 
 class TabNote(BaseModel):
+    parenthesized: bool = Field(default=False, exclude=True)
     # 暂存识别越界值，供逐小节校验和人工纠错。
     string: int
     fret: int

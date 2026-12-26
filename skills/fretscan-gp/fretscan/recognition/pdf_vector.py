@@ -23,6 +23,7 @@ from .preprocess import PageInput, drawing_segments, merge_horizontal_lines
 
 @dataclass
 class PageRecognitionResult:
+    let_ring_from: int | None = None
     expected_bars: int | None = None
     detection: str = "standard"
     string_count: int = 6
@@ -376,6 +377,12 @@ def _extract_system(
 ):
     ys, left, right, g = system
     top, bottom = ys[0], ys[-1]
+    from .marks import dot_pair, ring_text
+
+    if result.let_ring_from is None and ring_text(
+        [t.text for t in tokens if above <= t.y < top]
+    ):
+        result.let_ring_from = index + 1
     cuts = [left]
     arrows = []
     for x, a, b in sorted(vertical):
@@ -445,6 +452,21 @@ def _extract_system(
                     bbox=box(t.rect),
                 )
                 events.append((t.x, note, None))
+            elif (paren := re.fullmatch(r"[(（](\d{1,2})[)）]", t.text)) and int(
+                paren[1]
+            ) <= 24:
+                events.append(
+                    (
+                        t.x,
+                        TabNote(
+                            string=string,
+                            fret=int(paren[1]),
+                            parenthesized=True,
+                            bbox=box(t.rect),
+                        ),
+                        None,
+                    )
+                )
             elif t.text in ("×", "x", "X") or (
                 t.text.isdecimal() and int(t.text) <= 24
             ):
@@ -479,6 +501,35 @@ def _extract_system(
             time_denominator=den,
             source_slice=box(fitz.Rect(start, above, end, below)),
         )
+        bar.repeat_start = dot_pair(dots, start, (top + bottom) / 2, g, 1)
+        bar.repeat_end = 2 if dot_pair(dots, end, (top + bottom) / 2, g, -1) else 0
+        for y, x, r in horizontal:
+            if not (
+                top - 16 * g < y < top - 0.65 * g
+                and abs(x - start) < 1.55 * g
+                and r - x > 4 * g
+            ):
+                continue
+            if not any(
+                abs(u - x) < 0.35 * g and abs(a - y) < 0.25 * g and b - a > 0.4 * g
+                for u, a, b in vertical
+            ):
+                continue
+            label = next(
+                (
+                    v.text
+                    for v in tokens
+                    if x < v.x < x + 2 * g
+                    and y < v.y < y + 2 * g
+                    and re.fullmatch(r"[1-8][.、]?", v.text)
+                ),
+                None,
+            )
+            if label:
+                bar.volta = [int(label[0])]
+                bar.source_slice = box(
+                    fitz.Rect(start, max(0, min(above, y - g)), end, below)
+                )
         result.bars.append(bar)
         for t, string in modifiers:
             matches = [

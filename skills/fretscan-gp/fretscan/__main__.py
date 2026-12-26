@@ -38,7 +38,7 @@ def _extract(result, args):
                 continue
             img = result.pages[page_no - 1].image_bgr
             h, w = img.shape[:2]
-            pad_x, pad_y = int(0.02 * w), int(0.01 * h)
+            pad_x, pad_y = int(0.025 * w), max(int(0.01 * h), int(0.08 * (y1 - y0) * h))
             crop = img[
                 max(0, int(y0 * h) - pad_y) : min(h, int(y1 * h) + pad_y),
                 max(0, int(x0 * w) - pad_x) : min(w, int(x1 * w) + pad_x),
@@ -60,6 +60,39 @@ def _build(args):
 
     score = load_score_from_json(args.input)
     issues = review_issues(score)
+    managed = bool(
+        score.recognition.get("review_required")
+        or (
+            score.recognition.get("pages")
+            and args.input.with_name("raw.tab.json").is_file()
+        )
+    )
+    if args.strict or args.report_json or managed:
+        import json
+        from .review import assess, baseline, required
+
+        data = json.loads(args.input.read_text(encoding="utf-8-sig"))
+        evidence = assess(data, baseline(args.input, data))
+        missing = required(evidence)
+        if missing:
+            issues.append(dict(code="PAGE_REVIEW", bar=None, message=missing))
+        if args.report_json:
+            for row in evidence["pages"]:
+                row.pop("receipt", None)
+            if not score.tracks or not score.tracks[0].bars:
+                issues.append(
+                    dict(bar=None, code="NO_BARS", message="没有可编译的小节")
+                )
+            evidence.update(
+                issues=issues,
+                structural_check="blocked" if issues else "passed",
+                visual_check="not_verified_by_program",
+                audition="not_performed",
+                initial_issues=len(data.get("review_issues", [])),
+                sources=score.recognition.get("sources", {}),
+            )
+            print(json.dumps(evidence, ensure_ascii=False))
+            return
     bars = [b for t in score.tracks for b in t.bars]
     if not bars:
         raise ValueError("没有可编译的小节")
@@ -70,7 +103,9 @@ def _build(args):
     for issue in issues:
         location = f"第 {issue['bar']} 小节" if issue["bar"] else "全谱"
         print(f"{location} {issue['code']} {issue['message']}")
-    if args.strict and issues:
+    if (
+        args.strict or managed or any(i["code"] == "STRING_COLLISION" for i in issues)
+    ) and issues:
         raise SystemExit(1)
     if args.check and not args.output:
         return
@@ -133,6 +168,7 @@ def main():
     group.add_argument("--formats", help="逗号分隔，例如 gp,gp5,musicxml")
     group.add_argument("--all", action="store_true")
     build.add_argument("--check", action="store_true")
+    build.add_argument("--report-json", action="store_true")
     build.add_argument("--strict", action="store_true")
     gp = commands.add_parser("annotate")
     gp.add_argument("input", type=Path)

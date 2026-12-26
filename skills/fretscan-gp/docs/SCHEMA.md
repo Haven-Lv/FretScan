@@ -93,3 +93,21 @@
 ```json
 [{"bar":1,"beat":1,"string":2,"left":1,"right":"i","let_ring":true},{"bar":1,"beat":2,"text":"松食指"}]
 ```
+
+## 每页都要留下可复查的记录
+
+对 `scripts/score.py extract` 创建的识别任务，保留同目录的 `raw.tab.json` 和 `review.tab.json`。手工编写的独立草稿与已有 GP 不要求补造原始页。
+
+1. 用 `slice "review.tab.json" --page 1` 读取当前页，先对整页原图，再看相关行图。对照 `review_page.evidence` 中的反复线、结尾号、括号音、延音、琶音等候选标记。小节号以初识时为准。对谱行边界和跨页延音，同时查看前后谱行。识别出的反复次数、第一结尾范围和同音延续仍需按原图核实。
+2. 用 `patch` 提交修订。只改小节属性时 `update_bars` 可以省略 `beats`，提供 `beats` 时按整小节替换。不要将不同页一次重写。全局参数和公共和弦尽量先核实，局部指法变体只在拍上覆盖。
+3. 修订后重新 `slice --page`。逐项对照 `review_page.changes` 的改前、改后值，特别留意原本正确的音符、时值、左手技巧、休止符及歌词。增删小节时 `source` 与 `bar` 指原编号和当前编号。`variants` 标出近似乐句，`compare` 是可对照的小节。保留原谱有意的变奏，不能自动照抄其他小节。
+4. 对图核完后，**单独**用 `patch "review.tab.json" -` 传下方类型的确认。使用本页最新 `receipt` 和实际 `risks` 列表，无风险写 `[]`。在 `note` 中写出查过的谱行、判断依据和仍有疑问之处。不可脚本批量代签。不能看清时说明缺少的证据，保留草稿。
+
+```json
+{"confirm":{"page":1,"receipt":"替换为当前页复核码","accept":["MARKS","NOTES"],"note":"第2行对照前行末音，确认跨行延音；第3行核实低音弦位置"}}
+```
+
+5. 每页重复此过程，包括无需修改的页。对非谱页先标记 `non_music` 再确认。后续改动会使相关页复核码失效。用 `report "review.tab.json"` 查看 `pending` 和 `issues`，重新核实对应页。确认不能豁免同弦冲突、拍数不符、缺页等硬错误。`check` 和 `export` 都会检查确认记录。
+6. 验收结果写入工作目录 `acceptance.json`。导出 GP 后以 `gp` 中的实际音符、`used_chords`、`structure`、`playback`、`ties`、`arpeggios` 和 `lyric_bars` 为准。歌词键 `1.2` 表示第 1 轨第 2 行，统计拍内非空歌词所在的小节。确认记录仅证明已提交复核说明，程序无法验证提交者是否真正看过图片。没有试听就明确写未试听。
+
+风险码包括 `NOTES` 音符或技巧、`RHYTHM` 时值或休止、`CHORD` 和弦、`LYRICS` 歌词、`FORM` 曲式、`BAR_COUNT` 增删、`METADATA` 全局参数、`VARIANT` 近似乐句差异、`MARKS` 检出的谱面符号、`LOW_CONFIDENCE` 原稿低置信小节、`NON_MUSIC` 非谱页。

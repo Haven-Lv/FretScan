@@ -141,6 +141,23 @@ def audit(raw, expected=None):
     played = playback(masters)
     count = 0
     refs = 0
+    ties = rings = arpeggios = fingerings = 0
+    used = set()
+    verses = {}
+    structure = []
+    for mi, master in enumerate(masters, 1):
+        repeat = master.find("Repeat")
+        volta = master.findtext("AlternateEndings")
+        directions = [d.text for d in master.findall("Directions/*")]
+        if repeat is not None or volta or directions:
+            structure.append(
+                dict(
+                    bar=mi,
+                    repeat=repeat.attrib if repeat is not None else {},
+                    volta=volta,
+                    directions=directions,
+                )
+            )
     for ti, tr in enumerate(tracks):
         staff = tr.find("Staves/Staff")
         if staff is None:
@@ -174,11 +191,25 @@ def audit(raw, expected=None):
                 r = rhythms[b.find("Rhythm").get("ref")]
                 ns = [notes[k] for k in (b.findtext("Notes") or "").split()]
                 count += len(ns)
+                strings = [prop(n, "String", "String") for n in ns]
+                indexed = [int(s) for s in strings if s is not None and int(s) >= 0]
+                if len(indexed) != len(set(indexed)) and prop(
+                    staff, "Tuning", "Pitches"
+                ):
+                    raise ValueError(loc + " STRING_COLLISION 同弦出现多个音符")
+                ties += sum(n.find("Tie[@destination='true']") is not None for n in ns)
+                rings += sum(n.find("LetRing") is not None for n in ns)
+                arpeggios += int(b.find("Arpeggio") is not None)
+                fingerings += sum(n.find("LeftFingering") is not None for n in ns)
+                for li, line in enumerate(b.findall("Lyrics/Line"), 1):
+                    if (line.text or "").strip():
+                        verses.setdefault(f"{ti+1}.{li}", set()).add(mi + 1)
                 cid = b.findtext("Chord")
                 if cid is not None:
                     refs += 1
                     if cid not in shapes:
                         raise ValueError(loc + " 和弦引用丢失")
+                    used.add(shapes[cid].get("name") or cid)
                 if not t:
                     continue
                 src = t.bars[mi].beats[bi]
@@ -196,6 +227,13 @@ def audit(raw, expected=None):
                     or ratio != Fraction(d.tuplet_num, d.tuplet_den)
                 ):
                     raise ValueError(loc + " 时值改变")
+                arpeggio = (
+                    src.strum.split("_")[-1].capitalize()
+                    if src.strum.startswith("arpeggio_")
+                    else None
+                )
+                if b.findtext("Arpeggio") != arpeggio:
+                    raise ValueError(loc + " 琶音方向或位置改变")
                 if bool(src.chord or src.chord_diagram) != (cid is not None):
                     raise ValueError(loc + " 和弦位置改变")
                 if src.chord_diagram and cid and shapes[cid].find("Diagram") is None:
@@ -218,6 +256,7 @@ def audit(raw, expected=None):
                         != dict(zip("T1234", "PIMAC")).get(fx.left)
                         or n.findtext("RightFingering")
                         != (fx.right.upper() if fx.right else None)
+                        or (n.find("AntiAccent") is not None) != fx.ghost
                         or (n.find("LetRing") is not None) != fx.let_ring
                         or (
                             n.find("Properties/Property[@name='HopoOrigin']")
@@ -233,5 +272,16 @@ def audit(raw, expected=None):
                     ):
                         raise ValueError(loc + " 弦品、音高或技巧不匹配")
     return dict(
-        tracks=len(tracks), bars=len(masters), notes=count, chords=refs, playback=played
+        tracks=len(tracks),
+        bars=len(masters),
+        notes=count,
+        chords=refs,
+        playback=played,
+        used_chords=sorted(used),
+        structure=structure,
+        ties=ties,
+        let_ring=rings,
+        arpeggios=arpeggios,
+        left_fingers=fingerings,
+        lyric_bars={k: sorted(v) for k, v in verses.items()},
     )

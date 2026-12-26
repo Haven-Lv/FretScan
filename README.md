@@ -35,6 +35,12 @@ flowchart LR
     E --> F["成品交付<br/>.gp / .gp5 / .musicxml"]
 ```
 
+## 逐页校对与验收
+
+v0.10.0 起，独立 Skill 会对照初识稿列出改动，标出同拍同弦冲突和近似乐句中的差异。识别引擎会查找反复双点、结尾横线、括号音与琶音，行图保留更多上下文。标记和变奏仍需要对照原图确认。
+
+每页修订后，用 `slice --page` 查看该页差异与复核码，再通过 `patch` 单独确认。未确认或已被修改的页会阻止导出。工作目录的 `acceptance.json` 记录待核项目和复核说明，原生 GP 导出成功后还记录实际引用的和弦、非空歌词所在小节、延音、琶音和播放顺序。程序检查不能代替看图和试听。详见[逐页操作说明](skills/fretscan-gp/docs/SCHEMA.md#每页都要留下可复查的记录)。
+
 ## 从原谱到练习版
 
 图片和 PDF 可以按原谱导出，也可以在精修后指定教学模式。已有 Guitar Pro 7/8 原生 `.gp` 可直接另存，无需重新识别。
@@ -201,7 +207,7 @@ python -m pytest -v
 
 # 打包并执行仓库外解压冒烟测试
 python scripts/package_skill.py v0.8.1
-python scripts/smoke_skill.py dist/fretscan-gp-v0.9.0.zip
+python scripts/smoke_skill.py dist/fretscan-gp-v0.10.0.zip
 ```
 
 ## 文档与许可

@@ -340,6 +340,7 @@ def recognize_documents(
             dict(
                 strings=sc,
                 detected=len(result.bars),
+                let_ring_from=getattr(result, "let_ring_from", None),
                 expected=result.expected_bars,
                 method=result.detection,
                 uncertain=bool(
@@ -401,6 +402,9 @@ def recognize_documents(
     score.metadata = ScoreMetadata(**metadata)
     score.recognition_engine = "+".join(sorted(engines)) or "cpu"
     report("validate", "汇总和弦与校验乐谱", 0, 1, 92)
+    from .marks import resolve_marks
+
+    resolve_marks(score)
     _consolidate_chords(score)
     score = _resolve(score, tab_style)
     bars = score.tracks[0].bars

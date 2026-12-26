@@ -33,6 +33,7 @@ from .pdf_vector import (
     header_count,
 )
 from .preprocess import PageInput
+from . import marks
 
 _ocr_lock = Lock()
 
@@ -571,11 +572,13 @@ def _normalize_diagram_bass_mutes(name, frets):
     return patched
 
 
-def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None):
+def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None, instructions=None):
     names = []
     ocr_boxes = []
     for x, y, r, b, word in _text(gray):
         ocr_boxes.append((x, y, r, b))
+        if instructions is not None:
+            instructions.append(word)
         if is_section_label(word):
             if sections is not None:
                 sections.append((x0 + (x + r) / 2, word.strip()))
@@ -871,6 +874,62 @@ def _missing_glyph(crop, g):
     return _x_cross_score(inner) > 0.5
 
 
+def _rolled_notes(clean, waves, start, a, ys, g, box):
+    """Read explicit rolled notes in string-height cells before touching shared stems."""
+    notes = []
+    for x, y, w, h, _ in waves:
+        # Localize the adjacent vertical stack by ink density, independent of pixel size.
+        left = x + w
+        band = clean[y : y + h, left : left + round(1.42 * g)]
+        if not band.size:
+            continue
+        mass = np.count_nonzero(band, axis=0)
+        dense = np.flatnonzero(mass > 0.18 * h)
+        if not dense.size:
+            continue
+        cx = round(left + float(np.average(dense, weights=mass[dense])))
+        lo = max(left, cx - round(0.50 * g))
+        hi = min(clean.shape[1], cx + round(0.51 * g))
+        local = []
+        for s, cy in enumerate(ys, 1):
+            mid = cy - a
+            if not y - 0.22 * g <= mid <= y + h + 0.22 * g:
+                continue
+            upper = max(0, mid - round(0.48 * g))
+            cell = clean[upper : mid + round(0.48 * g) + 1, lo:hi]
+            # Straight stems can be misread as a 1. A numeral also needs a visible head.
+            if np.count_nonzero(np.count_nonzero(cell, axis=1) >= 0.30 * g) < max(
+                2, 0.10 * g
+            ):
+                continue
+            yy, xx = np.nonzero(cell)
+            u, v = int(xx.min()), int(yy.min())
+            r, b = int(xx.max() + 1), int(yy.max() + 1)
+            if b - v < 0.5 * g or r - u > 0.95 * g:
+                continue
+            token, conf = _symbol(cell[v:b, u:r])
+            if not token.isdecimal() or int(token) > 24:
+                continue
+            local.append(
+                (
+                    start + cx,
+                    TabNote(
+                        string=s,
+                        fret=int(token),
+                        confidence=conf,
+                        bbox=box(
+                            start + lo + u, a + upper + v, start + lo + r, a + upper + b
+                        ),
+                    ),
+                    None,
+                )
+            )
+        if len(local) >= 3:
+            clean[:, lo:hi] = 0
+            notes.extend(local)
+    return notes
+
+
 def _events(
     ink, ys, start, end, g, box, diagram_boxes=(), first_in_system: bool = False
 ):
@@ -883,6 +942,10 @@ def _events(
     for x, y, w, h, _ in _components(clean[:, : round(2.9 * g)]):
         if x < 1.2 * g and _missing_glyph(clean[y : y + h, x : x + w], g):
             clean[y : y + h, x : x + w] = 0
+    waves = marks.wavy_columns(clean, g)
+    for x, y, w, h, _ in waves:
+        clean[y : y + h, x : x + w] = 0
+    rolled = _rolled_notes(clean, waves, start, a, ys, g, box)
     clean = _remove_internal_stems(clean, g)
     # 仅在弦线实际厚度占弦距比例过高（>= 28%）时才标记为遮挡待核对，避免误伤清晰印刷谱的正常弦线。
     win = max(2, round(0.28 * g))
@@ -895,7 +958,14 @@ def _events(
         / max(1.0, g)
         for y in ys
     ]
-    events, modifiers = [], []
+    events, modifiers = (
+        [
+            (start + x + w / 2, None, "arpeggio_" + direction)
+            for x, y, w, h, direction in waves
+        ],
+        [],
+    )
+    events.extend(rolled)
     strings = [[] for _ in ys]
     arrow_boxes = []
     candidates = []
@@ -904,6 +974,13 @@ def _events(
         if area < 0.023 * g * g or min(cx - start, end - cx) < 0.23 * g:
             continue
         crop = clean[y : y + h, x : x + w]
+        if (
+            h >= 0.93 * (ys[-1] - ys[0])
+            and min(cx - start, end - cx) < 0.86 * g
+            and w < 0.58 * g
+            and area > 0.68 * w * h
+        ):
+            continue
         if h >= 2.2 * g and h >= 1.6 * w:
             direction = _wing_direction(crop, g) or _arrow(crop, g)
             events.append((cx, None, direction))
@@ -978,9 +1055,11 @@ def _events(
         strings[s].append((x, y, x + w, y + h))
     for s, rects in enumerate(strings, 1):
         rects.sort()
+        rects, wrapped = marks.brackets(rects, clean, g)
         i = 0
         while i < len(rects):
             x, y, r, b = rects[i]
+            paren = rects[i] in wrapped
             i += 1
             parts = []
             if i < len(rects):
@@ -1007,12 +1086,31 @@ def _events(
                     string=s,
                     fret=0 if token == "x" else int(token),
                     source_symbol="pluck_x" if token == "x" else "number",
+                    parenthesized=paren,
                     confidence=conf,
                     bbox=box(start + x, a + y, start + r, a + b),
                 )
                 events.append((cx, note, None))
             elif token and token != "invalid":
                 modifiers.append((cx, s, token))
+    parens = [x for x, n, _ in events if n and n.parenthesized]
+    if parens:
+        events = [
+            (x, n, d)
+            for x, n, d in events
+            if not (
+                n
+                and n.source_symbol == "pluck_x"
+                and any(abs(x - c) < 0.25 * g for c in parens)
+                and any(
+                    abs(x - cx) < 0.15 * g
+                    and w < 0.42 * g
+                    and h < 0.42 * g
+                    and abs(a + y + h / 2 - ys[n.string - 1]) < 0.45 * g
+                    for _, y, w, h, _, cx in candidates
+                )
+            )
+        ]
     for x, s, token in modifiers:
         near = [
             (abs(x - u), n)
@@ -1025,6 +1123,17 @@ def _events(
 
 
 def _merge_leading_arpeggio(bar, xs, g):
+    for j in range(len(xs) - 2, 0, -1):
+        arrow, group = bar.beats[j : j + 2]
+        if (
+            arrow.strum.startswith("arpeggio_")
+            and not arrow.notes
+            and group.strum == "none"
+            and xs[j + 1] - xs[j] <= 1.65 * g
+            and len({n.string for n in group.notes}) >= 2
+        ):
+            group.strum = arrow.strum
+            del bar.beats[j], xs[j]
     # 琶音箭头紧贴音组左侧。以音组的符杆位置读节奏，保留逐弦指法。
     if len(xs) < 2 or xs[1] - xs[0] > 1.6 * g:
         return
@@ -1333,6 +1442,8 @@ def recognize_raster_page(
             key=lambda t: (t[1] - t[3], t[1]),
         )
         result.expected_bars = header_count([t[4] for t in header])
+        if marks.ring_text([t[4] for t in header]):
+            result.let_ring_from = 1
         meta = (
             parse_metadata_from_lines([t[4] for t in header])
             if page_input.page_index == 0
@@ -1360,9 +1471,19 @@ def recognize_raster_page(
         x1 = min(gray.shape[1], right + round(1.5 * g))
         band = np.s_[above : max(above, round(top - 0.14 * g)), x0:x1]
         sections = []
+        instructions = []
         hits, boxes = _chords(
-            gray[band], ink[band], g, len(result.chords), x0, above, sections
+            gray[band],
+            ink[band],
+            g,
+            len(result.chords),
+            x0,
+            above,
+            sections,
+            instructions,
         )
+        if result.let_ring_from is None and marks.ring_text(instructions):
+            result.let_ring_from = index + 1
         for _, name, diagram in hits:
             if diagram:
                 result.chords.setdefault(name, diagram)
@@ -1392,6 +1513,12 @@ def recognize_raster_page(
                 words = None
         lyrics = _lyrics(gray[lyric_top:lyric_end, x0:x1], x0, words)
         cuts = _detect_barlines(ink, ys, left, right, g)
+        prev = max((v[-1] for v, *_ in systems if v[-1] < top), default=-1)
+        endings = marks.voltas(ink, top, prev, cuts, g, _symbol)
+        marker_top = min(
+            (y - round(0.9 * g) for _, y, _ in endings.values()), default=above
+        )
+        view_top = max(0, prev + 1, min(above - round(1.7 * g), marker_top))
         lyric_left = left
         for start, end in zip(cuts, cuts[1:]):
             check_cancelled(cancel_event)
@@ -1415,9 +1542,19 @@ def recognize_raster_page(
                 time_numerator=num,
                 time_denominator=den,
                 source_slice=box(
-                    start, above, end, _slice_bottom(ink, bottom, below, g, start, end)
+                    start,
+                    view_top,
+                    end,
+                    _slice_bottom(ink, bottom, below, g, start, end),
                 ),
             )
+            for kind in marks.repeat_marks(ink, ys, start, end, g):
+                if kind == "repeat_start":
+                    bar.repeat_start = True
+                else:
+                    bar.repeat_end = 2
+            if start in endings:
+                bar.volta = [endings[start][0]]
             if not bar.section:
                 bar.section = next(
                     (

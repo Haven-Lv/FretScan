@@ -31,6 +31,10 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 
 
 SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL))
+from fretscan import review as review_tools  # noqa: E402
+
+sys.path.pop(0)
 
 
 def project(explicit):
@@ -352,6 +356,7 @@ def cmd_slice(draft, page, bars_spec):
             )
         )
         return
+    info = review_tools.page_info(draft, data, page)
     if page is not None:
         picked = [(i, bar) for i, bar in enumerate(bars, 1) if bar.get("page") == page]
         if not picked and 1 <= page <= len(
@@ -364,6 +369,7 @@ def cmd_slice(draft, page, bars_spec):
                         page=page,
                         bars=[],
                         coverage=data["recognition"]["pages"][page - 1],
+                        **info,
                     )
                 )
             )
@@ -376,6 +382,7 @@ def cmd_slice(draft, page, bars_spec):
     selected_nos = [i for i, _ in picked]
     selected_set = set(selected_nos)
     out = {
+        **info,
         "total_bars": len(bars),
         "selected_range": f"{selected_nos[0]}-{selected_nos[-1]}",
         "metadata": data.get("metadata", {}),
@@ -411,6 +418,23 @@ def cmd_patch(draft, patch_source, python, root, env):
     bars = list(data.get("bars", []))
     touched_bars = set()
     summary_parts = []
+    if draft.name == "raw.tab.json":
+        raise SystemExit("原始底稿只读，请对 review.tab.json 应用补丁")
+    if set(patch) - {
+        "metadata",
+        "review",
+        "chords",
+        "replace_bars",
+        "update_bars",
+        "confirm",
+    }:
+        raise SystemExit("未知补丁字段")
+    original = review_tools.baseline(draft, data)
+    if "confirm" in patch:
+        if len(patch) != 1:
+            raise SystemExit("请先完成修改，再单独确认当前页")
+        review_tools.confirm(draft, data, patch["confirm"])
+        summary_parts.append(f"确认第 {patch['confirm']['page']} 页")
 
     if "metadata" in patch:
         if not isinstance(patch["metadata"], dict):
@@ -549,8 +573,9 @@ def cmd_patch(draft, patch_source, python, root, env):
                 raise SystemExit(
                     f"第 {bar_no} 小节同时出现在 replace_bars 和 update_bars 中，请只保留其一"
                 )
-            updated = dict(item)
             old = bars[bar_no - 1]
+            # A metadata-only correction must not erase all the other beats.
+            updated = {**old, **item} if "beats" not in item else dict(item)
             for hint in ("page", "row"):
                 if hint not in updated and hint in old:
                     updated[hint] = old[hint]
@@ -565,6 +590,13 @@ def cmd_patch(draft, patch_source, python, root, env):
     for idx, bar in enumerate(bars, 1):
         bar["bar"] = idx
     data["bars"] = bars
+    if original:
+        results = review_tools.assess(data, original)
+        pending = results["pending"]
+        for n in pending:
+            data.get("page_reviews", {}).pop(str(n), None)
+        if pending:
+            summary_parts.append(f"待对图确认页 {pending}")
     formatted = format_ai_json(data)
 
     # 先用引擎验证结构合法性并计算实时告警，通过解析后再原子落盘。
@@ -842,6 +874,8 @@ def main():
     extract.add_argument(
         "--work", type=Path, help="自定义工作目录，默认存入 ~/.fretscan/temp"
     )
+    report_cmd = actions.add_parser("report", help="查看逐页差异、复核进度与当前告警")
+    report_cmd.add_argument("draft", type=Path)
     check = actions.add_parser("check")
     check.add_argument("draft", type=Path)
     slc = actions.add_parser("slice", help="按页或小节范围局部读取精修稿")
@@ -981,7 +1015,13 @@ def main():
             "--systems-dir",
             work / "systems",
         )
-        shutil.copyfile(raw, work / "review.tab.json")
+        initial = json.loads(raw.read_text(encoding="utf-8-sig"))
+        current = {**initial, "recognition": dict(initial.get("recognition", {}))}
+        if current.get("recognition", {}).get("pages"):
+            current["recognition"].update(
+                review_required=True, baseline=review_tools.stamp(initial)
+            )
+        (work / "review.tab.json").write_text(format_ai_json(current), encoding="utf-8")
         print_extract_index(work, raw)
         print(work / "review.tab.json")
         return
@@ -1000,8 +1040,43 @@ def main():
     if args.action == "patch":
         cmd_patch(draft, args.patch_file, python, root, env)
         return
-    run("build", draft, "--check", "--strict")
-    if args.action == "check":
+
+    def capture(*cmd):
+        result = subprocess.run(
+            [python, "-m", "fretscan", *cmd],
+            cwd=root,
+            env=env,
+            check=True,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        return json.loads(result.stdout)
+
+    digest = hashlib.sha256(draft.read_bytes()).hexdigest()
+    report = capture("build", draft, "--report-json")
+    report["draft_sha256"] = digest
+
+    def save_report():
+        if report["managed"]:
+            dest = draft.with_name("acceptance.json")
+            if dest == draft or dest.is_symlink():
+                raise SystemExit("验收报告路径冲突")
+            tmp = dest.with_suffix(f".{uuid.uuid4().hex}.tmp")
+            try:
+                tmp.write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                tmp.replace(dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+            print(f"验收报告 {dest}")
+
+    if args.action == "report":
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    if report["issues"] or args.action == "check":
+        save_report()
+        run("build", draft, "--check", "--strict")
         return
     score = json.loads(draft.read_text(encoding="utf-8-sig"))
     fmt = args.format or (args.output.suffix[1:].lower() if args.output else "gp")
@@ -1028,11 +1103,30 @@ def main():
             ET.parse(product)
         elif not product.read_bytes().startswith(b"\x18FICHIER GUITAR PRO"):
             raise ValueError("GP5 文件头校验失败")
-        print(publish(product, output, numbered=args.output is None))
+        if fmt == "gp":
+            report["gp"] = capture("annotate", product)
+        if hashlib.sha256(draft.read_bytes()).hexdigest() != digest:
+            raise SystemExit("复核过程中草稿有变化，请重新导出")
+        dest = publish(product, output, numbered=args.output is None)
+        report.update(
+            file=dest.name,
+            mode=args.mode,
+            format=fmt,
+            output_sha256=hashlib.sha256(product.read_bytes()).hexdigest(),
+        )
+        save_report()
+        if "gp" in report:
+            g = report["gp"]
+            print(
+                f"成品实测 {g['bars']} 小节，实际引用 {len(g['used_chords'])} 种和弦，延音连接 {g['ties']}，琶音 {g['arpeggios']}，歌词轨.行及小节 {g['lyric_bars']}。未试听。"
+            )
+        print(dest)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     except subprocess.CalledProcessError as exc:
         raise SystemExit(exc.returncode) from None

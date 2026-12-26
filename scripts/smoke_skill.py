@@ -89,6 +89,52 @@ def smoke(archive):
         run("edit", str(source), str(base / "practice.gp"), "--mode", "practice")
         run("inspect", str(base / "practice.gp"))
         assert original == source.read_bytes()
+        # Public archive must enforce the page gate, even when a score is rhythmically valid.
+        work = base / "reviewed"
+        work.mkdir()
+        sample = {
+            "bars": [{"page": 1, "beats": [{"d": "1", "n": [[2, 1]]}]}],
+            "recognition": {"pages": [{"expected": 1}], "sources": {}},
+        }
+        for name in ["raw", "review"]:
+            (work / f"{name}.tab.json").write_text(json.dumps(sample), encoding="utf8")
+        managed = work / "review.tab.json"
+
+        def query(action, *args):
+            return json.loads(
+                subprocess.check_output(
+                    [
+                        sys.executable,
+                        str(skill / "scripts/score.py"),
+                        action,
+                        str(managed),
+                        *args,
+                    ],
+                    cwd=base,
+                    env=env,
+                )
+            )
+
+        assert query("report")["pending"] == [1]
+        page = query("slice", "--page", "1")["review_page"]
+        patch = work / "confirm.json"
+        patch.write_text(
+            json.dumps(
+                {
+                    "confirm": {
+                        "page": 1,
+                        "receipt": page["receipt"],
+                        "accept": [],
+                        "note": "Synthetic full-measure event checked",
+                    }
+                }
+            ),
+            encoding="utf8",
+        )
+        run("patch", str(managed), str(patch))
+        run("export", str(managed), str(work / "verified.gp"))
+        report = json.loads((work / "acceptance.json").read_text(encoding="utf8"))
+        assert report["gp"]["notes"] == 1 and report["pending"] == []
         if before != marker.stat().st_mtime_ns:
             raise RuntimeError("Unexpected reinstall on second run")
 

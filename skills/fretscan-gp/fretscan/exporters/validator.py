@@ -111,6 +111,7 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
     ]
     bar_flagged_anon: set[str] = set()
     for track in score.tracks:
+        repeat_stack = []
         leading_rest_bars = 0
         chord_bars = 0
         delayed_first_chord_bars = 0
@@ -126,6 +127,8 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     "BEAT_MISMATCH",
                     "LOW_CONFIDENCE",
                     "INVALID_STRING",
+                    "STRING_COLLISION",
+                    "INVALID_REPEAT",
                     "INVALID_FRET",
                     "ANON_CHORD",
                     "REST_CONFLICT",
@@ -140,6 +143,21 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
             ]
             expected, actual = bar.expected_quarter_beats(), bar.actual_quarter_beats()
             label = f"第 {bar.index+1} 小节"
+            if bar.repeat_start:
+                repeat_stack.append(bar)
+            if bar.repeat_end and repeat_stack:
+                repeat_stack.pop()
+            if (
+                (bar.repeat_end and bar.repeat_end < 2)
+                or any(not 1 <= v <= 8 for v in bar.volta)
+                or len(set(bar.volta)) != len(bar.volta)
+            ):
+                bar.warnings.append(
+                    BarWarning(
+                        code="INVALID_REPEAT",
+                        message=label + "反复次数或跳房子编号无效，请核对原图",
+                    )
+                )
             if not bar.is_anacrusis and actual != expected:
                 diff = actual - expected
                 delta = f"多 {_fmt(diff)} 拍" if diff > 0 else f"少 {_fmt(-diff)} 拍"
@@ -200,7 +218,19 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                 and 1 <= len(high_frets) <= 2
                 and all(f >= 10 for f in high_frets)
             )
-            for beat in bar.beats:
+            for pos, beat in enumerate(bar.beats, 1):
+                used = {}
+                for note in beat.notes:
+                    if note.string in used:
+                        bar.warnings.append(
+                            BarWarning(
+                                code="STRING_COLLISION",
+                                severity="error",
+                                beat_id=beat.id,
+                                message=f"{label}拍位 {pos} 第 {note.string} 弦同时出现 {used[note.string]} 和 {note.fret} 品，请核对括号音、延音或重复识别",
+                            )
+                        )
+                    used[note.string] = note.fret
                 if (
                     beat.duration.tuplet_num,
                     beat.duration.tuplet_den,
@@ -415,6 +445,14 @@ def validate_score(score: ScoreDocument) -> ScoreDocument:
                     beat_id=obeat.id,
                 )
             )
+        if score.recognition:
+            for opened in repeat_stack:
+                opened.warnings.append(
+                    BarWarning(
+                        code="INVALID_REPEAT",
+                        message=f"第 {opened.index+1} 小节前反复缺少对应后反复，请检查相邻页",
+                    )
+                )
         total_bars = len(track.bars)
         if total_bars >= 8 and leading_rest_bars * 5 >= total_bars * 3:
             score.warnings.append(
