@@ -24,18 +24,24 @@ class RecognitionOutput:
     summary: dict
 
 
+def _meter_evidence(results):
+    votes = Counter(v for r in results for v in getattr(r, "meter_votes", ()))
+    if votes:
+        meter, count = votes.most_common(1)[0]
+        if (
+            count >= 3
+            and count * 3 >= sum(len(r.bars) for r in results)
+            and count * 3 >= sum(votes.values()) * 2
+        ):
+            return meter
+    return None
+
+
 def _initial_meter(results):
     explicit = next((r.time_signature for r in results if r.time_signature), None)
     if explicit:
         return explicit
-    votes = Counter(v for r in results for v in getattr(r, "meter_votes", ()))
-    if votes:
-        meter, count = votes.most_common(1)[0]
-        bars = sum(len(r.bars) for r in results)
-        # 零星的特殊分组、弱起或不完整小节不足以改变整曲拍号。
-        if count >= 3 and count * 3 >= bars and count * 3 >= sum(votes.values()) * 2:
-            return meter
-    return (4, 4)
+    return _meter_evidence(results) or (4, 4)
 
 
 def _inherit_meter(bar, meter, rhythm):
@@ -171,6 +177,8 @@ def recognize_documents(
     *,
     tab_style: str = "auto",
     dpi: int = 220,
+    preferred_strings: int | None = None,
+    alternatives: dict[int, Path] | None = None,
     on_progress=None,
     cancel_event: Event | None = None,
 ) -> RecognitionOutput:
@@ -210,6 +218,8 @@ def recognize_documents(
             len(files),
             8 * i / len(files),
         )
+    if alternatives and any(not 1 <= n <= len(pages) for n in alternatives):
+        raise ValueError("备选页号超出输入范围")
     span = 84
     score = ScoreDocument(page_count=len(pages))
     metadata = {}
@@ -238,9 +248,53 @@ def recognize_documents(
             engines.add("vector_pdf")
         else:
             result = recognize_raster_page(
-                page, tab_style, on_progress=row_progress, cancel_event=cancel_event
+                page,
+                tab_style,
+                on_progress=row_progress,
+                cancel_event=cancel_event,
+                preferred_strings=preferred_strings,
             )
             engines.add("cpu")
+        if page.source_type == "pdf_vector" and not result.bars:
+            retry = recognize_raster_page(
+                page,
+                tab_style,
+                cancel_event=cancel_event,
+                preferred_strings=preferred_strings,
+            )
+            if retry.bars:
+                result = retry
+                result.detection = "raster-fallback"
+                engines.add("cpu")
+        if alternatives and i + 1 in alternatives:
+            candidates = list(load_inputs([alternatives[i + 1]], dpi=dpi))
+            if len(candidates) != 1:
+                raise ValueError("备选页必须为单页")
+            alt = candidates[0]
+            alt.page_index = i
+            alt_result = recognize_raster_page(
+                alt,
+                tab_style,
+                cancel_event=cancel_event,
+                preferred_strings=preferred_strings,
+            )
+            expected = result.expected_bars or alt_result.expected_bars
+
+            def quality(r):
+                useful = sum(bool(b.beats) for b in r.bars)
+                return (
+                    bool(useful),
+                    int(not preferred_strings or r.string_count == preferred_strings),
+                    -abs(len(r.bars) - expected) if expected else 0,
+                    useful - len(r.bars),
+                    useful,
+                )
+
+            if quality(alt_result) > quality(result):
+                result = alt_result
+                result.expected_bars = expected
+                result.detection = "alternative"
+                pages[i] = alt
         rows = len({bar.system_index for bar in result.bars})
         report(
             "recognize",
@@ -265,6 +319,8 @@ def recognize_documents(
     bass = all(getattr(r, "string_count", 6) == 4 for r in results if r.bars) and any(
         r.bars for r in results
     )
+    if preferred_strings:
+        bass = preferred_strings == 4
     track = (
         Track(
             name="贝斯", instrument_program=33, string_count=4, tuning=[43, 38, 33, 28]
@@ -275,6 +331,39 @@ def recognize_documents(
     track.capo = capo or 0
     score.tracks = [track]
     meter = _initial_meter(results)
+    explicit = next((r.time_signature for r in results if r.time_signature), None)
+    vote = _meter_evidence(results)
+    report_pages = []
+    for page, result in zip(pages, results):
+        sc = result.string_count if result.bars else None
+        report_pages.append(
+            dict(
+                strings=sc,
+                detected=len(result.bars),
+                expected=result.expected_bars,
+                method=result.detection,
+                uncertain=bool(
+                    sc == 4
+                    and (
+                        any(len(d.frets) == 6 for d in result.chords.values())
+                        or re.search(r"吉他|guitar", page.source_name, re.I)
+                    )
+                ),
+            )
+        )
+    score.recognition = dict(
+        pages=report_pages,
+        meter_conflict=bool(explicit and vote and vote != explicit),
+        sources={
+            **{
+                k: "header" if k in metadata else "default"
+                for k in ("tempo", "key_signature")
+            },
+            "capo": "header" if capo is not None else "default",
+            "meter": "header" if explicit else "rhythm" if vote else "default",
+            "string_count": "manual" if preferred_strings else "geometry",
+        },
+    )
     system = -1
     for page_idx, result in enumerate(results):
         check_cancelled(cancel_event)

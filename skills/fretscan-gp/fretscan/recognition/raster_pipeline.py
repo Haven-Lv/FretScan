@@ -30,6 +30,7 @@ from .pdf_vector import (
     detect_style,
     is_section_label,
     parse_metadata_from_lines,
+    header_count,
 )
 from .preprocess import PageInput
 
@@ -38,7 +39,6 @@ _ocr_lock = Lock()
 
 @dataclass
 class _RasterResult(PageRecognitionResult):
-    string_count: int = 6
     # 保存测得的时值和横坐标，拼接时若继承了不同拍号，仅重算估计拍。
     rhythm: dict = field(default_factory=dict)
     meter_votes: list[tuple[int, int]] = field(default_factory=list)
@@ -109,7 +109,7 @@ def _components(ink):
     return cv2.connectedComponentsWithStats(ink)[2][1:].tolist() if ink.size else []
 
 
-def _detect_systems(gray: np.ndarray):
+def _detect_systems(gray: np.ndarray, *, faint=None, required=None):
     width = gray.shape[1]
     t_otsu, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     local = cv2.adaptiveThreshold(
@@ -123,13 +123,20 @@ def _detect_systems(gray: np.ndarray):
     # 局部阈值补全暗角细线，同时阻止浅灰水印像素进入前景。
     local &= (gray < min(215, int(t_otsu) + 22)).astype(np.uint8) * 255
     ink = cv2.bitwise_or(otsu, local)
+    if faint is not None:
+        # Recover low-contrast rulings only. Do not thicken digits or stems globally.
+        light = (gray < faint).astype(np.uint8) * 255
+        bridges = cv2.morphologyEx(
+            light, cv2.MORPH_CLOSE, np.ones((1, max(5, width // 100)), np.uint8)
+        )
+        ink |= _open(bridges, w=max(30, width // 7)) & light
     # 桥接音符与穿弦符杆造成的小断点，同时要求长连续横线并校验填充率，彻底排除成排和弦图网格。
     joined = cv2.morphologyEx(
         ink, cv2.MORPH_CLOSE, np.ones((1, max(7, width // 90)), np.uint8)
     )
     lines = _open(joined, w=max(40, int(width * 0.20)))
-    systems = _line_groups(lines, len(gray))
-    count = len(systems[0][0]) if systems else None
+    systems = _line_groups(lines, len(gray), required=required)
+    count = len(systems[0][0]) if systems else required
     gap = np.median([row[3] for row in systems]) if systems else None
     free = np.ones(len(gray), bool)
     for ys, _, _, _ in systems:
@@ -139,7 +146,7 @@ def _detect_systems(gray: np.ndarray):
         # 只用未桥接的短线确定窗口，窗口内重新投影时包含跨窗口的长线。
         clusters = []
         for x, _, sw, _, _ in _components(short):
-            if not 0.22 * width <= sw <= 0.78 * width:
+            if not 0.18 * width <= sw <= 0.78 * width:
                 continue
             for cluster in clusters:
                 x0, r = cluster[0]
@@ -152,12 +159,45 @@ def _detect_systems(gray: np.ndarray):
             if len(cluster) < 3:
                 continue
             x0, r = map(int, np.median(cluster, axis=0))
-            if r - x0 < 0.25 * width:
+            if r - x0 < 0.19 * width:
                 continue
             for ys, x, end, g in _line_groups(short[:, x0:r], len(gray), True, count):
                 if gap is None or 0.65 * gap <= g <= 1.50 * gap:
                     systems.append((tuple(y + a for y in ys), x0 + x, x0 + end, g))
     return ink, [s for row in _visual_rows(systems) for s in row]
+
+
+def _choose_systems(gray, preferred=None):
+    """Rank actual line groups before running the much costlier OCR."""
+    ink, base = _detect_systems(gray)
+
+    def rank(rows):
+        if not rows:
+            return (0, 0, 0)
+        count = len(rows[0][0])
+        matching = [r for r in rows if len(r[0]) == count]
+        return (int(count == preferred), len(matching), count)
+
+    best = (gray, ink, base, "standard")
+    if (
+        base
+        and len(base[0][0]) == 6
+        and preferred != 4
+        and base[-1][0][-1] > 0.76 * len(gray)
+    ):
+        return best
+    for scale, threshold in ((1, 208), (1, 232), (0.80, 222)):
+        img = (
+            gray
+            if scale == 1
+            else cv2.resize(
+                gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+            )
+        )
+        alt, rows = _detect_systems(img, faint=threshold, required=preferred)
+        if rank(rows) > rank(best[2]):
+            best = (img, alt, rows, f"retry:{threshold}@{scale}")
+    return best
 
 
 def _visual_rows(systems):
@@ -384,6 +424,16 @@ def _symbol(crop, parts=()):
         return raw, conf
     if char in {"s", "b", "h", "p"} and best > 0.62 and raw.lower() == char:
         return char, best
+    if {char, value} <= {"0", "8"} and h >= 8:
+        # Count enclosed counters, including the height of the opening. Broken glyphs fall through.
+        _, _, holes, _ = cv2.connectedComponentsWithStats(
+            np.pad((crop == 0).astype(np.uint8), 1, constant_values=1)
+        )
+        inner = [bh for _, _, _, bh, area in holes[2:] if area >= 0.026 * h * w]
+        if len(inner) == 1 and inner[0] >= 0.55 * h:
+            return "0", max(best, conf if value == "0" else 0.72)
+        if len(inner) == 2 and min(inner) >= 0.16 * h:
+            return "8", max(best, conf if value == "8" else 0.72)
     if best > 0.83 and (char != "x" or cross > 0.56):
         return char, max(best, conf if char == value else 0.0)
     if value.isdecimal() and len(value) <= 2 and int(value) <= 24 and conf >= 0.58:
@@ -550,7 +600,8 @@ def _chords(gray, ink, g, offset=0, x0=0, y0=0, sections=None):
         ):
             continue
         if any(
-            bx0 - 0.3 * g <= cx <= bx1 + 0.3 * g and by0 - 0.3 * g <= cy <= by1 + 0.3 * g
+            bx0 - 0.3 * g <= cx <= bx1 + 0.3 * g
+            and by0 - 0.3 * g <= cy <= by1 + 0.3 * g
             for bx0, by0, bx1, by1 in ocr_boxes
         ):
             continue
@@ -758,6 +809,24 @@ def _remove_internal_stems(clean, g):
                 | band[:, x + w + d : x + w + 2 * d].any(axis=1)
             )
             erase[y : y + h, x : x + w] |= bare[:, None]
+        # Digits joined by a stem have a glyph at BOTH ends. A strum has only one head.
+        lbl = int(labels[y + h // 2, x + w // 2])
+        if lbl > 0:
+            bx, by, bw, bh, _ = stats[lbl]
+            body = labels[by : by + bh, bx : bx + bw] == lbl
+            head = max(2, round(0.85 * g))
+            if (
+                bh > 2.4 * g
+                and bw <= 1.35 * g
+                and all(
+                    np.sum(np.count_nonzero(end, axis=1) >= max(w + 2, 0.3 * g))
+                    >= 0.12 * g
+                    for end in (body[:head], body[-head:])
+                )
+            ):
+                erase[y : y + h, x : x + w] = False
+                erase[by + head : by + bh - head, bx : bx + bw] |= body[head:-head]
+                continue
         # 优先在所属独立连通域上检测箭翼，避免矩形列裁剪带入下方符杆而破坏下指箭头判定。
         lbl = int(labels[y + h // 2, x + w // 2])
         if lbl > 0:
@@ -862,8 +931,11 @@ def _events(
             dotted_cols.append(dx_c)
     for x, y, w, h, area, cx in candidates:
         rel_cx = x + w / 2
-        if dotted_cols and w <= 0.72 * g and h <= 0.55 * g and any(
-            abs(rel_cx - col) <= 0.35 * g for col in dotted_cols
+        if (
+            dotted_cols
+            and w <= 0.72 * g
+            and h <= 0.55 * g
+            and any(abs(rel_cx - col) <= 0.35 * g for col in dotted_cols)
         ):
             continue
         # 屏蔽扫弦箭头同列残影（箭翼碎片、弦线交叉残块及正下方细竖符杆残段），避免被误识为品位 1/11 或揉弦。
@@ -1099,6 +1171,10 @@ def _rhythm(bar, xs, end, ink, bottom, g, votes=None):
         and all(d.base == 8 and not d.dots for d in known.values())
     ):
         votes.append(vote)
+    elif votes is not None and len(known) == len(xs) and len(xs) >= 3:
+        total = sum(d.to_fraction() for d in known.values())
+        if total in (2, 3, 4) and any(d.base == 4 for d in known.values()):
+            votes.append((int(total), 4))
     _fit_duration(bar, xs, end, known)
     return (xs, end, known)
 
@@ -1218,6 +1294,7 @@ def recognize_raster_page(
     tab_style: str = "auto",
     *,
     on_progress=None,
+    preferred_strings=None,
     cancel_event: Event | None = None,
 ) -> PageRecognitionResult:
     from .cancel import check_cancelled
@@ -1225,8 +1302,8 @@ def recognize_raster_page(
     check_cancelled(cancel_event)
     result = _RasterResult()
     gray = page_input.gray_clean
-    ink, systems = _detect_systems(gray)
     h, w = gray.shape
+    gray, ink, systems, result.detection = _choose_systems(gray, preferred_strings)
     if not systems and w > h:
         # 紧裁的横向单行图片可能缺少页边距。仅在检测时补白。
         pad = round(0.1 * h)
@@ -1250,12 +1327,17 @@ def recognize_raster_page(
             gray, ink, systems = enlarged, new_ink, found
     box = _box_mapper(page_input, (gray.shape[1] / w, gray.shape[0] / h))
     first, _, _, gap = systems[0]
-    if page_input.page_index == 0 and first[0] > 4.2 * gap:
+    if first[0] > 4.2 * gap:
         header = sorted(
             _text(gray[: round(first[0] - 0.5 * gap)]),
             key=lambda t: (t[1] - t[3], t[1]),
         )
-        meta = parse_metadata_from_lines([t[4] for t in header])
+        result.expected_bars = header_count([t[4] for t in header])
+        meta = (
+            parse_metadata_from_lines([t[4] for t in header])
+            if page_input.page_index == 0
+            else {}
+        )
         result.time_signature = meta.pop("time_signature", None)
         result.capo = meta.pop("capo", None)
         result.metadata_patch = meta

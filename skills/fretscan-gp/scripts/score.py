@@ -353,11 +353,21 @@ def cmd_slice(draft, page, bars_spec):
         )
         return
     if page is not None:
-        picked = [
-            (i, bar)
-            for i, bar in enumerate(bars, 1)
-            if bar.get("page") == page
-        ]
+        picked = [(i, bar) for i, bar in enumerate(bars, 1) if bar.get("page") == page]
+        if not picked and 1 <= page <= len(
+            data.get("recognition", {}).get("pages", [])
+        ):
+            print(
+                format_ai_json(
+                    dict(
+                        total_bars=len(bars),
+                        page=page,
+                        bars=[],
+                        coverage=data["recognition"]["pages"][page - 1],
+                    )
+                )
+            )
+            return
         if not picked:
             raise SystemExit(f"未找到第 {page} 页对应的小节")
     else:
@@ -373,7 +383,9 @@ def cmd_slice(draft, page, bars_spec):
         "bars": [dict(bar, bar=i) for i, bar in picked],
     }
     issues = [
-        item for item in data.get("review_issues", []) if item.get("bar") in selected_set
+        item
+        for item in data.get("review_issues", [])
+        if item.get("bar") in selected_set
     ]
     if issues:
         out["snapshot_issues"] = issues
@@ -404,6 +416,30 @@ def cmd_patch(draft, patch_source, python, root, env):
         data.setdefault("metadata", {}).update(patch["metadata"])
         summary_parts.append("metadata")
 
+    report = data.get("recognition", {})
+    if report:
+        for k in patch.get("metadata", {}):
+            if k in report["sources"]:
+                report["sources"][k] = "manual"
+        if "review" in patch:
+            review = patch["review"]
+            if review.get("meter_reviewed") is True:
+                report["meter_reviewed"] = True
+                report["sources"]["meter"] = "manual"
+            for k, fields in review.get("pages", {}).items():
+                i = int(k)
+                if not 1 <= i <= len(report["pages"]):
+                    raise SystemExit("无效页号")
+                for name, value in fields.items():
+                    if name == "expected":
+                        if type(value) != int or value < 1:
+                            raise SystemExit("expected 须为正整数")
+                    elif (
+                        name not in ("non_music", "strings_reviewed")
+                        or type(value) != bool
+                    ):
+                        raise SystemExit("无效复核字段")
+                    report["pages"][i - 1][name] = value
     if "chords" in patch:
         if not isinstance(patch["chords"], dict):
             raise SystemExit("patch.chords 必须是对象")
@@ -429,9 +465,20 @@ def cmd_patch(draft, patch_source, python, root, env):
             if "page" in spec:
                 page_no = int(spec["page"])
                 idxs = [i for i, b in enumerate(bars, 1) if b.get("page") == page_no]
-                if not idxs:
+                if idxs:
+                    start, end = idxs[0], idxs[-1]
+                elif 1 <= page_no <= len(report.get("pages", [])):
+                    start = next(
+                        (
+                            i
+                            for i, b in enumerate(bars, 1)
+                            if (b.get("page") or 0) > page_no
+                        ),
+                        len(bars) + 1,
+                    )
+                    end = start - 1
+                else:
                     raise SystemExit(f"未找到第 {page_no} 页对应的小节")
-                start, end = idxs[0], idxs[-1]
                 for b in new_bars:
                     b.setdefault("page", page_no)
             elif "from" in spec and "to" in spec:
@@ -570,6 +617,22 @@ def print_extract_index(work, raw):
         data = json.loads(raw.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return
+    rec = data.get("recognition", {})
+    for i, row in enumerate(rec.get("pages", []), 1):
+        print(
+            f"P{i} | {row['detected']} 小节 / 预计 {row['expected'] or '未知'} | {row['strings'] or '?'} 弦 | {row['method']}"
+        )
+    if rec:
+        print(
+            "参数及来源",
+            " ".join(
+                f"{k}={data['metadata'].get(k, data['bars'][0].get('meter') if data['bars'] else '?')}({v})"
+                for k, v in rec["sources"].items()
+            ),
+        )
+        for issue in data.get("review_issues", []):
+            if not issue.get("bar"):
+                print(issue["code"], issue["message"])
     issues_by_bar = {}
     for issue in data.get("review_issues", []):
         bar_no = issue.get("bar")
@@ -606,7 +669,9 @@ def print_extract_index(work, raw):
 def _norm_chord_label(name):
     text = (name or "").strip().replace("♯", "#").replace("♭", "b")
     text = re.sub(r"\s+", "", text)
-    text = re.sub(r"(^|/)([#b])([A-Ga-g])", lambda m: f"{m[1]}{m[3].upper()}{m[2]}", text)
+    text = re.sub(
+        r"(^|/)([#b])([A-Ga-g])", lambda m: f"{m[1]}{m[3].upper()}{m[2]}", text
+    )
     if text:
         text = text[0].upper() + text[1:]
     return text.lower()
@@ -616,7 +681,8 @@ def verify(path, score):
     with zipfile.ZipFile(path) as archive:
         if archive.testzip() is not None:
             raise ValueError("GP 压缩包校验失败")
-        root = ET.fromstring(archive.read("Content/score.gpif"))
+        raw_xml = archive.read("Content/score.gpif")
+        root = ET.fromstring(raw_xml)
         part_cfg = archive.read("Content/PartConfiguration")
     master_bars = root.findall("./MasterBars/MasterBar")
     tracks = root.findall("./Tracks/Track")
@@ -695,21 +761,33 @@ def verify(path, score):
                     if beat_el is None:
                         raise ValueError(f"缺失 Beat 引用：{beat_id}")
                     rhythm_el = beat_el.find("Rhythm")
-                    if rhythm_el is None or rhythm_el.attrib.get("ref") not in rhythms_map:
+                    if (
+                        rhythm_el is None
+                        or rhythm_el.attrib.get("ref") not in rhythms_map
+                    ):
                         raise ValueError(f"Beat {beat_id} 缺失有效 Rhythm 引用")
                     for note_id in (beat_el.findtext("Notes") or "").split():
                         if note_id not in notes_map:
-                            raise ValueError(f"Beat {beat_id} 缺失 Note 引用：{note_id}")
+                            raise ValueError(
+                                f"Beat {beat_id} 缺失 Note 引用：{note_id}"
+                            )
                     chord_el = beat_el.find("Chord")
                     if chord_el is not None:
                         cid = (chord_el.text or "").strip()
                         if not re.fullmatch(r"\d+", cid):
-                            raise ValueError(f"Beat {beat_id} 存在非整数和弦引用：{cid!r}")
+                            raise ValueError(
+                                f"Beat {beat_id} 存在非整数和弦引用：{cid!r}"
+                            )
                         if cid not in track_diagrams[t_idx]:
                             raise ValueError(
                                 f"Beat {beat_id} 引用了不存在的和弦 ID：{cid}"
                             )
                         resolved_chords[t_idx].append(track_diagrams[t_idx][cid])
+    # GP8 ignores plain XML text here even when the ID is valid XML.
+    if len(re.findall(rb"<Chord>\s*<!\[CDATA\[\d+\]\]>\s*</Chord>", raw_xml)) != len(
+        root.findall("./Beats/Beat/Chord")
+    ):
+        raise ValueError("GP8 和弦引用必须使用 CDATA")
     source_tracks = [score, *score.get("extra_tracks", [])]
     for t_idx, src_track in enumerate(source_tracks):
         src_chords = [
@@ -739,6 +817,11 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("setup", help="预装独立环境并检查引擎")
     extract = actions.add_parser("extract")
+    extract.add_argument("--strings", type=int, choices=[4, 6])
+    extract.add_argument(
+        "--alternate", action="append", default=[], metavar="PAGE=IMAGE"
+    )
+    extract.add_argument("--dpi", type=int, default=220)
     extract.add_argument("inputs", nargs="+", type=Path)
     extract.add_argument(
         "--work", type=Path, help="自定义工作目录，默认存入 ~/.fretscan/temp"
@@ -812,6 +895,19 @@ def main():
         run(
             "extract",
             *inputs,
+            "--dpi",
+            str(args.dpi),
+            *(["--strings", str(args.strings)] if args.strings else []),
+            *(
+                v
+                for a in args.alternate
+                for v in (
+                    "--alternate",
+                    a.split("=", 1)[0]
+                    + "="
+                    + str(Path(a.partition("=")[2]).resolve(strict=True)),
+                )
+            ),
             "-o",
             raw,
             "--pages-dir",

@@ -118,6 +118,10 @@ def main():
             "--style", choices=["auto", "numeric", "pop_strum", "mixed"], default="auto"
         )
         cmd.add_argument("--dpi", type=int, default=220)
+    extract.add_argument("--strings", type=int, choices=[4, 6])
+    extract.add_argument(
+        "--alternate", action="append", default=[], metavar="PAGE=IMAGE"
+    )
     extract.add_argument("--pages-dir", type=Path)
     extract.add_argument("--systems-dir", type=Path)
     build = commands.add_parser("build", help="校验并编译谱面 JSON")
@@ -150,8 +154,20 @@ def main():
             if not path.is_file() or path.suffix.lower() not in EXTENSIONS:
                 parser.error(f"文件不存在或格式不支持：{path}")
         try:
-            result = recognize_documents(args.files, tab_style=args.style, dpi=args.dpi)
-            if not result.summary["bar_count"]:
+            alternates = {
+                int(k): Path(v)
+                for k, v in (
+                    spec.split("=", 1) for spec in getattr(args, "alternate", [])
+                )
+            }
+            result = recognize_documents(
+                args.files,
+                tab_style=args.style,
+                dpi=args.dpi,
+                preferred_strings=getattr(args, "strings", None),
+                alternatives=alternates,
+            )
+            if not result.summary["bar_count"] and args.command != "extract":
                 parser.error("未识别到小节，请检查输入文件")
             if args.command == "extract":
                 _extract(result, args)

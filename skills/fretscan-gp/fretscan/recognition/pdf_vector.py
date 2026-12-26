@@ -23,6 +23,9 @@ from .preprocess import PageInput, drawing_segments, merge_horizontal_lines
 
 @dataclass
 class PageRecognitionResult:
+    expected_bars: int | None = None
+    detection: str = "standard"
+    string_count: int = 6
     metadata_patch: dict = field(default_factory=dict)
     capo: int | None = None
     time_signature: tuple[int, int] | None = None
@@ -41,6 +44,18 @@ def is_section_label(text: str) -> bool:
             re.I,
         )
     )
+
+
+def header_count(lines):
+    # Explicit labels or an isolated range. Reject dates, page fractions and unbounded spans.
+    for line in lines:
+        m = re.fullmatch(
+            r"\s*(?:第|[Bb]ars?|小节)?\s*(\d{1,4})\s*[-–—~至]\s*(\d{1,4})\s*(?:小节)?\s*",
+            line,
+        )
+        if m and 0 < int(m[1]) < int(m[2]) and int(m[2]) - int(m[1]) < 100:
+            return int(m[2]) - int(m[1]) + 1
+    return None
 
 
 def parse_metadata_from_lines(lines: list[str]) -> dict:
@@ -70,7 +85,13 @@ def parse_metadata_from_lines(lines: list[str]) -> dict:
             found = True
             value = m[1].strip()
             if key == "time_signature":
-                if int(value):
+                # A naked 1/N in a page header is ambiguous. Accept an explicit meter label.
+                if re.search(r"页|\bpage\b", line, re.I) or (
+                    int(value) == 1
+                    and not re.search(r"拍|meter|time signature", line, re.I)
+                ):
+                    continue
+                if int(value) and key not in result:
                     result[key] = (int(value), int(m[2]))
             elif key in {"tempo", "capo"}:
                 result[key] = (
@@ -275,8 +296,7 @@ def _quantize(
                 matched_flags = [
                     fbase
                     for fx, fy, fbase in flags
-                    if -0.25 * gap <= fx - sx <= 1.25 * gap
-                    and abs(fy - b) <= 1.8 * gap
+                    if -0.25 * gap <= fx - sx <= 1.25 * gap and abs(fy - b) <= 1.8 * gap
                 ]
                 if matched_flags:
                     base = max(matched_flags)
@@ -560,9 +580,13 @@ def extract_vector_pdf_page(
             dots.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     systems = _systems(horizontal, width)
     limit = systems[0][0][0] - 0.45 * systems[0][-1] if systems else height
-    meta = parse_metadata_from_lines(
-        [t.text for t in sorted(spans, key=lambda t: (-t.size, t.y)) if t.y < limit]
-    )
+    header = [
+        t.text for t in sorted(spans, key=lambda t: (-t.size, t.y)) if t.y < limit
+    ]
+    result.expected_bars = header_count(header)
+    if systems:
+        result.string_count = len(systems[0][0])
+    meta = parse_metadata_from_lines(header)
     result.capo = meta.pop("capo", None)
     result.time_signature = meta.pop("time_signature", None)
     result.metadata_patch = meta

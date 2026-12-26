@@ -155,6 +155,7 @@ class ScoreDocument(BaseModel):
     metadata: ScoreMetadata = Field(default_factory=ScoreMetadata)
     chords: dict[str, ChordDiagram] = Field(default_factory=dict)
     tracks: list[Track] = Field(default_factory=list)
+    recognition: dict = Field(default_factory=dict)
     page_count: int = 1
     recognition_engine: str = "cpu"
     warnings: list[BarWarning] = Field(default_factory=list)

@@ -176,6 +176,41 @@ def _parse_beat(data):
 
 def review_issues(score):
     issues = []
+    report = score.recognition
+    if report and score.tracks:
+        track = score.tracks[0]
+        pages = [b.source_page for b in track.bars]
+
+        def flag(code, message):
+            issues.append(dict(bar=None, code=code, message=message))
+
+        if any(
+            p is None or not 1 <= p <= len(report["pages"]) for p in pages
+        ) or pages != sorted(pages):
+            flag("PAGE_ORDER", "小节缺少有效来源页或页序倒置")
+        for i, row in enumerate(report["pages"], 1):
+            count = pages.count(i)
+            if not count and not row.get("non_music"):
+                flag("MISSING_PAGE", f"第 {i} 页无小节，请补录或确认非谱页")
+            if count and row.get("non_music"):
+                flag("PAGE_CONFLICT", f"第 {i} 页仍有小节，不能标记为非谱页")
+            expected = row.get("expected")
+            if count and expected and count != expected:
+                flag("PAGE_COUNT", f"第 {i} 页标记 {expected} 小节，实际 {count} 小节")
+            if (
+                count
+                and row.get("strings") not in (None, track.string_count)
+                and not row.get("strings_reviewed")
+            ):
+                flag("STRING_CONFLICT", f"第 {i} 页初识弦数与音轨不同，需确认")
+            if count and row.get("uncertain") and not row.get("strings_reviewed"):
+                flag(
+                    "STRING_UNCERTAIN",
+                    f"第 {i} 页四弦识别与吉他标识或和弦图冲突，需确认",
+                )
+        if report.get("meter_conflict") and not report.get("meter_reviewed"):
+            flag("METER_CONFLICT", "页眉拍号与多数节奏分组不符，请核实拍号")
+
     locations = {}
     for track in score.tracks:
         for i, bar in enumerate(track.bars, 1):
@@ -223,6 +258,8 @@ def score_to_ai_dict(score: ScoreDocument) -> dict:
         review_issues=review_issues(score),
         bars=first["bars"],
     )
+    if score.recognition:
+        data["recognition"] = score.recognition
     if len(score.tracks) > 1:
         data["extra_tracks"] = [_track_dict(t, chords) for t in score.tracks[1:]]
     return data
@@ -264,6 +301,7 @@ def ai_dict_to_score(data: dict) -> ScoreDocument:
         try:
             score = ScoreDocument(
                 metadata=data.get("metadata", {}),
+                recognition=data.get("recognition", {}),
                 chords={
                     name: _diagram(name, v)
                     for name, v in data.get("chords", {}).items()
