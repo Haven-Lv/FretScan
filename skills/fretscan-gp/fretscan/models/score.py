@@ -21,6 +21,17 @@ class ChordDiagram(BaseModel):
     frets: list[int | None] = Field(min_length=4, max_length=8)
     base_fret: int = Field(1, ge=1)
     barres: list[int] = Field(default_factory=list)
+    fingers: list[Literal[0, 1, 2, 3, 4, "T"] | None] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_positions(self):
+        if self.fingers and (
+            len(self.fingers) != len(self.frets)
+            or any(i and (f or 0) <= 0 for i, f in zip(self.fingers, self.frets))
+        ):
+            raise ValueError("和弦指位须与各弦对应，空弦或禁弹弦请填 0 或 null")
+        return self
+
     source: Literal["diagram", "library", "manual"] = "library"
 
     def fret_for_string(self, string_1based: int) -> int | None:
@@ -31,6 +42,9 @@ class ChordDiagram(BaseModel):
 
 
 class NoteTechnique(BaseModel):
+    left: Literal["1", "2", "3", "4", "T"] | None = None
+    right: Literal["p", "i", "m", "a", "c"] | None = None
+    let_ring: bool = False
     hammer_on: bool = False
     pull_off: bool = False
     slide: Literal[
@@ -79,6 +93,17 @@ class Beat(BaseModel):
     chord_diagram: ChordDiagram | None = None
     strum: Literal["none", "down", "up", "arpeggio_down", "arpeggio_up"] = "none"
     lyric: str = ""
+    lyrics: list[str] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def check_verses(self):
+        if self.lyrics and self.lyric and self.lyric != self.lyrics[0]:
+            raise ValueError("lyric 与 lyrics 首行不一致")
+        return self
+
+    def verses(self):
+        return self.lyrics or ([self.lyric] if self.lyric else [])
+
     text: str = ""
     dynamic: Literal["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff"] = "f"
     confidence: float = 1.0

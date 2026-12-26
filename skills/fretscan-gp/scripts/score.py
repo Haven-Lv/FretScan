@@ -846,6 +846,17 @@ def main():
         choices=("gp", "gp5", "musicxml"),
         help="默认 gp，也可指定其他成品格式",
     )
+    inspect = actions.add_parser("inspect", help="检查 GP 引用、曲式和播放顺序")
+    inspect.add_argument("input", type=Path)
+    edit = actions.add_parser("edit", help="在已有 GP 的副本添加教学标注")
+    edit.add_argument("input", type=Path)
+    edit.add_argument("output", type=Path, nargs="?")
+    edit.add_argument("--edits", type=Path)
+    for cmd in (export, edit):
+        cmd.add_argument(
+            "--mode", choices=["original", "chord", "practice"], default="original"
+        )
+        cmd.add_argument("--track", type=int, default=1)
     args = parser.parse_args()
     root = project(args.project)
     if sys.version_info < (3, 11):
@@ -872,6 +883,45 @@ def main():
             env=env,
         )
 
+    suffix = {
+        "original": "（标注版）",
+        "chord": "（和弦指法版）",
+        "practice": "（实际演奏指法版）",
+    }
+
+    def annotate(source, temp):
+        product = Path(temp) / "annotated.gp"
+        edits = getattr(args, "edits", None)
+        run(
+            "annotate",
+            source,
+            "-o",
+            product,
+            "--track",
+            str(args.track),
+            "--mode",
+            args.mode,
+            *(["--edits", edits.resolve(strict=True)] if edits else []),
+        )
+        return product
+
+    if args.action in ("inspect", "edit"):
+        source = args.input.resolve(strict=True)
+        if source.suffix.lower() != ".gp":
+            raise SystemExit("仅支持原生 .gp 文件")
+        if args.action == "inspect":
+            run("annotate", source)
+            return
+        dest = (
+            args.output.absolute()
+            if args.output
+            else source.with_name(source.stem + suffix[args.mode] + ".gp")
+        )
+        if dest.suffix.lower() != ".gp":
+            raise SystemExit("请使用 .gp 输出路径")
+        with TemporaryDirectory() as temp:
+            print(publish(annotate(source, temp), dest, numbered=args.output is None))
+        return
     if args.action == "setup":
         subprocess.run(
             [
@@ -946,11 +996,18 @@ def main():
     )
     if fmt not in {"gp", "gp5", "musicxml"} or output.suffix.lower() != "." + fmt:
         raise SystemExit("请使用匹配的 .gp、.gp5 或 .musicxml 输出路径")
+    if args.mode != "original":
+        if fmt != "gp":
+            raise SystemExit("教学模式仅支持 .gp")
+        if not args.output:
+            output = output.with_name(output.stem + suffix[args.mode] + ".gp")
     with TemporaryDirectory() as temp:
         product = Path(temp) / ("score." + fmt)
         run("build", draft, "--strict", "-o", product)
         if fmt == "gp":
             verify(product, score)
+            if args.mode != "original":
+                product = annotate(product, temp)
         elif fmt == "musicxml":
             ET.parse(product)
         elif not product.read_bytes().startswith(b"\x18FICHIER GUITAR PRO"):

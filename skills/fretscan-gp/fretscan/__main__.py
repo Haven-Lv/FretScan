@@ -134,7 +134,34 @@ def main():
     group.add_argument("--all", action="store_true")
     build.add_argument("--check", action="store_true")
     build.add_argument("--strict", action="store_true")
+    gp = commands.add_parser("annotate")
+    gp.add_argument("input", type=Path)
+    gp.add_argument("-o", "--output", type=Path)
+    gp.add_argument(
+        "--mode", choices=["original", "chord", "practice"], default="original"
+    )
+    gp.add_argument("--track", type=int, default=1)
+    gp.add_argument("--edits", type=Path)
     args = parser.parse_args()
+    if args.command == "annotate":
+        import json
+        from .exporters.native import rewrite, read_gp
+        from .exporters.audit import audit
+
+        try:
+            if args.output:
+                edits = (
+                    json.loads(args.edits.read_text(encoding="utf-8-sig"))
+                    if args.edits
+                    else None
+                )
+                result = rewrite(args.input, args.output, args.track, args.mode, edits)
+            else:
+                result = audit(read_gp(args.input))
+            print(json.dumps(result, ensure_ascii=False))
+        except Exception as e:
+            parser.error(f"GP 处理失败：{e}")
+        return
     if args.command == "build":
         try:
             _build(args)

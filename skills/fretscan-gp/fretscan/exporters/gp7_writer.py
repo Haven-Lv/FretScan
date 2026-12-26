@@ -238,6 +238,7 @@ def _diagram_signature(display_name: str, d: ChordDiagram | None) -> tuple:
         tuple(-1 if f is None else f for f in d.frets),
         d.base_fret,
         tuple(d.barres),
+        tuple(d.fingers),
     )
 
 
@@ -309,11 +310,20 @@ def _diagram(
                 _add(diagram, "Fret", string=i, fret=rel_fret)
         fingers = _add(diagram, "Fingering")
         for i, f in enumerate(d.frets):
-            if f in d.barres and f > 0:
+            finger = (
+                d.fingers[i] if d.fingers else (1 if f in d.barres and f > 0 else None)
+            )
+            if finger:
                 _add(
                     fingers,
                     "Position",
-                    finger="Index",
+                    finger={
+                        1: "Index",
+                        2: "Middle",
+                        3: "Ring",
+                        4: "Pinky",
+                        "T": "Thumb",
+                    }[finger],
                     string=i,
                     fret=max(1, f - offset),
                 )
@@ -388,24 +398,29 @@ def _track(
     _add(connection, "ForeOneChannelPerString", "false")
     _add(track, "PlaybackState", "Default")
     _add(track, "AudioEngineState", "MIDI")
-    first_lyric_bar = next(
-        (bi for bi, bar in enumerate(t.bars) if any(b.lyric for b in bar.beats)),
-        None,
-    )
-    if first_lyric_bar is not None:
-        tokens = [
-            b.lyric.replace(" ", "+") if b.lyric else ""
-            for bar in t.bars[first_lyric_bar:]
-            for b in bar.beats
-            if not b.is_rest
-            and not (b.notes and all(n.technique.tie_destination for n in b.notes))
-        ]
-        while tokens and tokens[-1] == "":
-            tokens.pop()
-        if tokens:
-            line = _add(_add(track, "Lyrics", dispatched="true"), "Line")
-            _add(line, "Text", " ".join(tokens), cd=True)
-            _add(line, "Offset", first_lyric_bar)
+    count = max((len(b.verses()) for bar in t.bars for b in bar.beats), default=0)
+    if count:
+        lines = _add(track, "Lyrics", dispatched="true")
+        for idx in range(count):
+
+            def token(b):
+                v = b.verses()
+                return v[idx].replace(" ", "+") if idx < len(v) else ""
+
+            start = next(
+                (i for i, bar in enumerate(t.bars) if any(token(b) for b in bar.beats)),
+                0,
+            )
+            tokens = [
+                token(b)
+                for bar in t.bars[start:]
+                for b in bar.beats
+                if not b.is_rest
+                and not (b.notes and all(n.technique.tie_destination for n in b.notes))
+            ]
+            line = _add(lines, "Line")
+            _add(line, "Text", " ".join(tokens).rstrip(), cd=True)
+            _add(line, "Offset", start)
     p = _add(_add(_add(track, "Staves"), "Staff"), "Properties")
     _prop(p, "CapoFret", "Fret", t.capo)
     _prop(p, "FretCount", "Fret", 24)
@@ -440,6 +455,12 @@ def _track(
 
 def _note(parent: Element, t: Track, n: TabNote, hopo_dest: bool) -> None:
     note = _add(parent, "Note", id=len(parent.childNodes))
+    if n.technique.left:
+        _add(note, "LeftFingering", dict(zip("T1234", "PIMAC"))[n.technique.left])
+    if n.technique.right:
+        _add(note, "RightFingering", n.technique.right.upper())
+    if n.technique.let_ring:
+        _add(note, "LetRing")
     p = _add(note, "Properties")
     midi = t.sounding_midi(n.string, n.fret)
     for kind, number in (("ConcertPitch", midi), ("TransposedPitch", midi + 12)):
@@ -544,8 +565,10 @@ def _beat(
         _add(_add(xp, "XProperty", id="687935489"), "Int", 60)
     elif b.strum.startswith("arpeggio"):
         _add(_add(xp, "XProperty", id="687935489"), "Int", 120)
-    if b.lyric:
-        _add(_add(beat, "Lyrics"), "Line", b.lyric, cd=True)
+    if b.verses():
+        lines = _add(beat, "Lyrics")
+        for verse in b.verses():
+            _add(lines, "Line", verse, cd=True)
 
 
 def _gpif(score: ScoreDocument) -> bytes:
@@ -579,7 +602,7 @@ def _gpif(score: ScoreDocument) -> bytes:
     _add(info, "ScoreSystemsLayout")
     _add(info, "ScoreZoomPolicy", "Value")
     _add(info, "ScoreZoom", 1)
-    _add(info, "MultiVoice", "1>")
+    _add(info, "MultiVoice", "1")
     master = _add(root, "MasterTrack")
     count = len(score.tracks)
     _add(master, "Tracks", " ".join(map(str, range(count))))
@@ -638,7 +661,9 @@ def _gpif(score: ScoreDocument) -> bytes:
             voice = _add(voices, "Voice", id=idx)
             start = len(beats.childNodes)
             for b in t.bars[i].beats:
-                _beat(beats, notes, rhythms, refs, t, b, pending[j], track_chord_maps[j])
+                _beat(
+                    beats, notes, rhythms, refs, t, b, pending[j], track_chord_maps[j]
+                )
             _add(
                 voice, "Beats", " ".join(map(str, range(start, len(beats.childNodes))))
             )
@@ -663,7 +688,11 @@ def export_gp7_bytes(score: ScoreDocument) -> bytes:
         )
         for key, value in _CONFIG.items():
             write("Content/" + key, b64decode(value))
-        write("Content/score.gpif", _gpif(prepared))
+        from .audit import audit
+
+        raw = _gpif(prepared)
+        audit(raw, prepared)
+        write("Content/score.gpif", raw)
     return stream.getvalue()
 
 

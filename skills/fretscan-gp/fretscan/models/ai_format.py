@@ -22,6 +22,7 @@ _FLAGS = {
     "p": "pull_off",
     "~": "vibrato",
     "pm": "palm_mute",
+    "let_ring": "let_ring",
     "tie": "tie_destination",
     "tie_start": "tie_origin",
     "ghost": "ghost",
@@ -37,7 +38,7 @@ _BAR = {
     "directions",
     "is_anacrusis",
 }
-_BEAT = {"chord", "strum", "lyric", "text", "dynamic"}
+_BEAT = {"chord", "strum", "lyric", "lyrics", "text", "dynamic"}
 
 
 def _duration(d):
@@ -65,6 +66,13 @@ def _parse_duration(value):
 
 def _shape(diagram):
     frets = [None if f == -1 else f for f in diagram.frets]
+    if diagram.fingers:
+        return dict(
+            frets=frets,
+            base_fret=diagram.base_fret,
+            barres=diagram.barres,
+            fingers=diagram.fingers,
+        )
     if diagram.base_fret != 1 or diagram.barres:
         return dict(frets=frets, base_fret=diagram.base_fret, barres=diagram.barres)
     if all(f is None or 0 <= f <= 9 for f in frets):
@@ -83,6 +91,7 @@ def _diagram(name, value):
         source="manual",
         base_fret=options.get("base_fret", 1),
         barres=options.get("barres", []),
+        fingers=options.get("fingers", []),
     )
 
 
@@ -94,6 +103,10 @@ def _note(n):
     elif n.source_symbol == "pluck_x" and not n.edited:
         fret = "x"
     tokens = [k for k, v in _FLAGS.items() if getattr(t, v)]
+    if t.left:
+        tokens.append("lh:" + t.left)
+    if t.right:
+        tokens.append("rh:" + t.right)
     if t.slide != "none":
         tokens.append("s" if t.slide == "shift" else "s:" + t.slide)
     if t.harmonic != "none":
@@ -113,6 +126,8 @@ def _parse_note(value):
     for token in (tail[0] if tail else "").split():
         if token in _FLAGS:
             attrs[_FLAGS[token]] = True
+        elif token.startswith(("lh:", "rh:")):
+            attrs["left" if token.startswith("lh:") else "right"] = token[3:]
         elif token == "s" or token.startswith("s:"):
             attrs["slide"] = token[2:] or "shift"
         elif token.startswith("harm:"):
